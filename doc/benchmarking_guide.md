@@ -30,7 +30,7 @@ This guide reports how the four bundled benchmarks (§1.1) perform on the four
 reference personas (§1.2). Part I holds the results, starting with the headline
 speeds in §2; every table in Part I has a reproduce recipe in
 [§6.4](#64-reproducing-the-published-tables). Part II explains how each
-benchmark works and how the scores are extracted. Synthesized **area** for the
+benchmark works and how the scores are extracted. Synthesised **area** for the
 same personas — per-module breakdown and the external-debug cost — is in
 [`synthesis_guide.md` §2](synthesis_guide.md#2-area-results).
 
@@ -49,9 +49,10 @@ dispatch trace every run produces ([`asphalt_trace_format.md`](asphalt_trace_for
 | **Dhrystone 4mcu** | DMIPS/MHz | Modified Dhrystone for MCU workloads, `dhrystone_4mcu/` |
 | **Embench-IoT** (22 sub-benchmarks) | ms / iteration | `embench_*/` directories |
 
-All bundled under `sim/rtl_sim/src-c/`. Each is a directory with its own startup,
-its own `Makefile` (driven through `c2ihex.sh`), and its own oracle
-(`src-c/<name>/<name>.v`).
+All bundled under `sim/rtl_sim/src-c/`. Each is a directory with its own `Makefile`
+(driven through `c2ihex.sh`) and its own oracle (`src-c/<name>/<name>.v`); CoreMark
+and Dhrystone carry their own startup and linker script, the Embench benchmarks
+share those of `src-c/embench-iot/config/riscv32/boards/arvern_iverilog/`.
 
 ---
 
@@ -76,6 +77,7 @@ benchmark figure and make comparison with other cores possible:
 | `ZICNTR_EN` | 0 | 1 | 1 | 1 |
 | `ZIHPM_NR` | 0 | 0 | 0 | 4 |
 | `CCSR_EN` | 0 | 0 | 0 | 0 |
+| `CACHE_IF_EN` | 0 | 0 | 0 | 0 |
 | `SINGLE_CYCLE_BRANCH` | 1 | 1 | 1 | 1 |
 | `ASYNC_RST_EN` | 1 | 1 | 1 | 1 |
 
@@ -84,14 +86,14 @@ Roles:
 - **Light** — small CPU: RV32E + 16-cycle Zmmul + Zca, M-mode only (no S/U).
 - **Classic** — mid-range CPU: RV32I + M (33-cycle divider) + Zbb + Zca, M-mode only,
   no PMP. Classic is exactly the `arvern.v` parameter default set.
-- **Performance** — perf-pure compute target: the same engine as Ultra with no
-  SoC-integration overhead (no Zihpm) and no UOP-sequencer-bearing extensions (no
-  Zcmp / Zcmt); M+S+U with 4-entry PMP.
-- **Ultra** — feature-rich target: full B + full C + Zicntr + Zihpm on the same perf
+- **Performance** — compute target: the same execution engine as Ultra, without the
+  SoC-integration features (no Zihpm) or the extensions that need the UOP sequencer
+  (no Zcmp / Zcmt); M+S+U with 4-entry PMP.
+- **Ultra** — feature-rich target: full B + full C + Zicntr + Zihpm on the same execution
   engine as Performance; M+S+U with 8-entry PMP.
 
 Each persona has a `-dbg` twin (`light-dbg` … `ultra-dbg`: `DEBUG_EN=1` with 0 / 2 /
-4 / 8 Sdtrig triggers). They are synthesized ([`synthesis_guide.md` §2.3](synthesis_guide.md#23-debug-subsystem-area-cost))
+4 / 8 Sdtrig triggers). They are synthesised ([`synthesis_guide.md` §2.3](synthesis_guide.md#23-debug-subsystem-area-cost))
 but not benchmarked: external debug is performance-neutral.
 
 > The personas are the configurations every number in §§2–4 and in
@@ -114,19 +116,19 @@ persona responds to `-Os`, `-O2` and `-O3`.
 
 | Metric | **Light** | **Classic** | **Performance** | **Ultra** |
 |---|---:|---:|---:|---:|
-| **CoreMark / MHz** ↑ (`-O2`) | 2.10 | 3.08 | 3.57 | 3.54 |
-| **Dhrystone 4mcu — DMIPS / MHz** ↑ (`-O2`) | 1.63 | 1.81 | 1.95 | 1.95 |
-| **Dhrystone v2.1 — DMIPS / MHz** ↑ (`-O2`) | 1.60 | 1.78 | 1.93 | 1.93 |
-| **Embench-IoT — Speed/MHz** ↑ (M4 = 1.0; geomean over 22, `-O2`) | 0.72 | 1.25 | 1.32 | 1.32 |
-| **Area — NAND2-equivalent kgates** | 32 | 52 | 69 | 82 |
+| **CoreMark / MHz** ↑ (`-O2`) | 2.10 | 3.09 | 3.58 | 3.55 |
+| **Dhrystone 4mcu — DMIPS / MHz** ↑ (`-O2`) | 1.63 | 1.96 | 2.01 | 2.01 |
+| **Dhrystone v2.1 — DMIPS / MHz** ↑ (`-O2`) | 1.60 | 1.93 | 1.99 | 1.99 |
+| **Embench-IoT — Speed/MHz** ↑ (M4 = 1.0; geomean over 22, `-O2`) | 0.72 | 1.27 | 1.32 | 1.33 |
+| **Area — NAND2-equivalent kgates** | 30 | 47 | 62 | 73 |
 
 All measurements: xPack `riscv-none-elf-gcc` **15.2.0** with newlib, comp-mode
-binaries where C-ext present, zero-wait-state test SoC.
+binaries wherever the C extension is present, zero-wait-state test SoC.
 
 Area figures are a rounded copy of [`synthesis_guide.md` §2](synthesis_guide.md#2-area-results),
 which is the authoritative home for absolute area and states the measurement basis.
 
-Performance and Ultra share an identical perf engine and therefore isolate the **area cost of feature completeness while holding raw per-MHz perf nearly constant** (the Zcmp/Zcmt presence in Ultra costs a small amount on call-heavy benchmarks but generally wins on code size).
+Performance and Ultra share the same execution engine, so the difference between them isolates the **area cost of feature completeness at nearly constant per-MHz performance**. Zcmp/Zcmt in Ultra cost a little speed on call-heavy benchmarks but generally win on code size.
 
 **A note on the Embench Speed Score.** The Embench Speed Score reported in the
 tables is the geometric mean of 22 per-benchmark speed ratios against the M4 baseline.
@@ -138,7 +140,7 @@ if your target workload doesn't match the "average" Embench profile.
 
 Reproduce: [§6.4](#64-reproducing-the-published-tables).
 
-### 2.2 Optimization sensitivity (4 personas × 3 -O levels)
+### 2.2 Optimisation sensitivity (4 personas × 3 -O levels)
 
 The tables below give each persona's headline metrics at the three commonly
 reported optimisation levels: `-Os` (code size), `-O2` (the canonical level of
@@ -160,27 +162,27 @@ the speed scores; it does affect area
 | Persona | `-Os` | `-O2` | `-O3` |
 |---|---:|---:|---:|
 | **Light** | 0.64 | 0.72 | 0.77 |
-| **Classic** | 1.12 | 1.25 | 1.39 |
-| **Performance** | 1.22 | 1.32 | 1.48 |
-| **Ultra** | 1.22 | 1.32 | 1.49 |
+| **Classic** | 1.16 | 1.27 | 1.43 |
+| **Performance** | 1.24 | 1.32 | 1.50 |
+| **Ultra** | 1.23 | 1.33 | 1.51 |
 
 #### CoreMark / MHz (higher = faster per MHz)
 
 | Persona | `-Os` | `-O2` | `-O3` |
 |---|---:|---:|---:|
 | **Light** | 1.68 | 2.10 | 2.11 |
-| **Classic** | 2.39 | 3.08 | 3.09 |
-| **Performance** | 2.78 | 3.57 | 3.47 |
-| **Ultra** | 2.75 | 3.54 | 3.48 |
+| **Classic** | 2.39 | 3.09 | 3.09 |
+| **Performance** | 2.78 | 3.58 | 3.47 |
+| **Ultra** | 2.75 | 3.55 | 3.48 |
 
 #### Dhrystone 4mcu — DMIPS / MHz (higher = faster per MHz)
 
 | Persona | `-Os` | `-O2` | `-O3` |
 |---|---:|---:|---:|
 | **Light** | 1.13 | 1.63 | 1.63 |
-| **Classic** | 1.24 | 1.81 | 1.81 |
-| **Performance** | 1.31 | 1.95 | 2.00 |
-| **Ultra** | 1.28 | 1.95 | 2.00 |
+| **Classic** | 1.31 | 1.96 | 1.96 |
+| **Performance** | 1.34 | 2.01 | 2.06 |
+| **Ultra** | 1.31 | 2.01 | 2.06 |
 
 #### Dhrystone v2.1 — DMIPS / MHz (higher = faster per MHz)
 
@@ -192,9 +194,9 @@ the 4mcu bump allocator interact differently with the compiler.
 | Persona | `-Os` | `-O2` | `-O3` |
 |---|---:|---:|---:|
 | **Light** | 1.12 | 1.60 | 1.60 |
-| **Classic** | 1.20 | 1.78 | 1.80 |
-| **Performance** | 1.31 | 1.93 | 1.96 |
-| **Ultra** | 1.27 | 1.93 | 1.96 |
+| **Classic** | 1.26 | 1.93 | 1.94 |
+| **Performance** | 1.33 | 1.99 | 2.02 |
+| **Ultra** | 1.30 | 1.99 | 2.02 |
 
 **Reading the three levels.** `-Os` is what a size-bound firmware ships: the
 smallest binary, some speed lost. `-O2` is the level Embench, CoreMark and
@@ -204,7 +206,7 @@ available when the build can afford the size growth from unrolling and
 inlining. A narrow `-Os`↔`-O3` spread means the workload is compute-bound; a
 wide one means it is sensitive to compiler heuristics (unrolling and inlining
 decisions). When quoting a number elsewhere, always cite the level with it:
-"Classic scores 1.25 on Embench Speed at `-O2`".
+"Classic scores 1.27 on Embench Speed at `-O2`".
 
 ## 3. Performance Sensitivity Studies
 
@@ -239,32 +241,32 @@ The three knobs:
 
 | Benchmark | M4 reference (ms) | Performance baseline<br/>(SCB=1, `.rodata`→ROM, newlib,  ms) | Performance + SCB=0<br/>(`.rodata`→ROM, newlib, ms) | Performance baseline<br/>+ `.rodata`→SRAM (SCB=1, newlib, ms) | Performance baseline<br/>+ newlib-nano (SCB=1, `.rodata`→ROM, ms) |
 |---|---:|---:|---:|---:|---:|
-| aha-mont64 | 4004 | 4333 | 4671 | 4333 | 4333 |
-| crc32 | 4010 | 3657 | 4353 | 3657 | 3657 |
-| cubic | 3931 | 7199 | 7681 | 7180 | 7219 |
-| edn | 4010 | 3457 | 3535 | 3448 | 3457 |
-| huffbench | 4120 | 2248 | 2349 | 2246 | 2663 |
-| matmult-int | 3985 | 3551 | 3551 | 3551 | 3551 |
-| md5sum | 4002 | 1999 | 1935 | 1994 | 2353 |
-| minver | 3998 | 4960 | 5720 | 4960 | 4960 |
-| nbody | 2808 | 3482 | 3652 | 3474 | 3480 |
-| nettle-aes | 4026 | 4137 | 4530 | 3633 | 4137 |
-| nettle-sha256 | 3997 | 2745 | 2763 | 2744 | 2946 |
-| nsichneu | 4001 | 3013 | 3013 | 3013 | 3013 |
-| picojpeg | 4030 | 3406 | 3381 | 3404 | 3427 |
-| primecount | 3834 | 2657 | 2657 | 2657 | 2657 |
-| qrduino | 4253 | 2839 | 2999 | 2838 | 2873 |
-| sglib-combined | 3981 | 2652 | 2694 | 2644 | 2635 |
-| slre | 4010 | 2838 | 2876 | 2780 | 2843 |
-| st | 4080 | 3995 | 4472 | 3995 | 4022 |
-| statemate | 4001 | 1160 | 1178 | 1160 | 1722 |
-| tarfind | 4033 | 1302 | 1313 | 1302 | 3184 |
-| ud | 3999 | 3634 | 4348 | 3634 | 3634 |
-| wikisort | 2779 | 1389 | 1605 | 1382 | 1686 |
-| **Embench Speed/MHz** ↑ (ratio) | (1.000) | 1.32 | 1.20 | 1.33 | 1.21 |
-| **CoreMark / MHz** ↑ | — | 3.57 | 3.14 | 3.57 | 3.57 |
-| **Dhrystone 4mcu — DMIPS / MHz** ↑ | — | 1.95 | 1.78 | 1.96 | 1.61 |
-| **Dhrystone v2.1 — DMIPS / MHz** ↑ | — | 1.93 | 1.76 | 1.94 | 1.60 |
+| aha-mont64 | 4004 | 4333 | 4728 | 4333 | 4333 |
+| crc32 | 4010 | 3657 | 4180 | 3657 | 3657 |
+| cubic | 3931 | 7133 | 7672 | 7114 | 7153 |
+| edn | 4010 | 3457 | 3804 | 3448 | 3457 |
+| huffbench | 4120 | 2248 | 2558 | 2246 | 2663 |
+| matmult-int | 3985 | 3551 | 3930 | 3551 | 3551 |
+| md5sum | 4002 | 1999 | 2164 | 1994 | 2353 |
+| minver | 3998 | 4910 | 5470 | 4910 | 4910 |
+| nbody | 2808 | 3478 | 3789 | 3471 | 3476 |
+| nettle-aes | 4026 | 4077 | 4157 | 3573 | 4077 |
+| nettle-sha256 | 3997 | 2744 | 2783 | 2743 | 2946 |
+| nsichneu | 4001 | 3013 | 3444 | 3013 | 3013 |
+| picojpeg | 4030 | 3405 | 3747 | 3403 | 3426 |
+| primecount | 3834 | 2657 | 2945 | 2657 | 2657 |
+| qrduino | 4253 | 2839 | 3081 | 2838 | 2873 |
+| sglib-combined | 3981 | 2652 | 2975 | 2644 | 2635 |
+| slre | 4010 | 2838 | 3041 | 2780 | 2843 |
+| st | 4080 | 3995 | 4302 | 3995 | 4022 |
+| statemate | 4001 | 1160 | 1262 | 1160 | 1722 |
+| tarfind | 4033 | 1301 | 1467 | 1301 | 3184 |
+| ud | 3999 | 3359 | 3745 | 3359 | 3359 |
+| wikisort | 2779 | 1364 | 1508 | 1358 | 1661 |
+| **Embench Speed/MHz** ↑ (ratio) | (1.000) | 1.32 | 1.21 | 1.33 | 1.21 |
+| **CoreMark / MHz** ↑ | — | 3.58 | 3.14 | 3.58 | 3.58 |
+| **Dhrystone 4mcu — DMIPS / MHz** ↑ | — | 2.01 | 1.83 | 2.02 | 1.65 |
+| **Dhrystone v2.1 — DMIPS / MHz** ↑ | — | 1.99 | 1.81 | 2.00 | 1.64 |
 
 Reproduce: [§6.4](#64-reproducing-the-published-tables).
 
@@ -272,22 +274,23 @@ Reproduce: [§6.4](#64-reproducing-the-published-tables).
 
 | Aggregate | SCB=1 | SCB=0 | Δ |
 |---|---:|---:|---:|
-| Embench Speed Score | 1.32 | 1.20 | **−9 %** |
-| CoreMark / MHz | 3.57 | 3.14 | **−12 %** |
-| Dhrystone 4mcu / MHz | 1.95 | 1.78 | **−9 %** |
-| Dhrystone v2.1 / MHz | 1.93 | 1.76 | **−9 %** |
+| Embench Speed Score | 1.32 | 1.21 | **−9 %** |
+| CoreMark / MHz | 3.58 | 3.14 | **−12 %** |
+| Dhrystone 4mcu / MHz | 2.01 | 1.83 | **−9 %** |
+| Dhrystone v2.1 / MHz | 1.99 | 1.81 | **−9 %** |
 
 Registering the `inst_hrdata → inst_haddr` path inserts a bubble per taken branch:
 
-- Under `SCB=0`, `Branch taken` is the top stall cause on 18 of 22 Embench benches,
-  and IPC drops from ~0.9 to ~0.65–0.7 across the suite.
+- Under `SCB=0`, `Branch taken` is the top stall cause on 16 of 22 Embench benches,
+  and the mean Embench IPC drops from 0.87 to 0.79 (suite range 0.74–1.00 under
+  `SCB=1`, 0.65–0.97 under `SCB=0`).
 - CoreMark pays more (12 %) than Embench or Dhrystone (9 %): its hot loops have a
   higher dynamic branch density.
-- `nettle-aes` (+1.9 %) and `nettle-sha256` (+1.4 %) barely move: both are already
-  fetch-bound under `SCB=1` (`Fetch wait state` 52 % and 36 %), so the branch bubble
-  overlaps a stall that was about to happen anyway. This table uses a zero-wait-state
-  ROM; a target with Flash wait states or interconnect latency sees a smaller `SCB=0`
-  penalty than these numbers.
+- `nettle-aes` (+2.0 %) and `nettle-sha256` (+1.4 %) barely move: their rounds are
+  long straight-line blocks with few taken branches (`Branch taken` is 5 % and 12 % of
+  their stall cycles under `SCB=1`, against `Load-use hazard` 58 % and 50 %). This
+  table uses a zero-wait-state ROM; a target with Flash wait states or interconnect
+  latency sees a smaller `SCB=0` penalty than these numbers.
 
 **Decision rule.** Pick `SCB=0` only when the `inst_hrdata → inst_haddr` path is the
 binding timing constraint at your target clock period. The cost above is what you pay
@@ -298,25 +301,25 @@ for the shorter period and scales with how branch-heavy the workload is.
 | Aggregate | `.rodata`→ROM | `.rodata`→SRAM | Δ |
 |---|---:|---:|---:|
 | Embench Speed Score | 1.32 | 1.33 | **+0.8 %** |
-| CoreMark / MHz | 3.57 | 3.57 | **0 %** |
-| Dhrystone 4mcu / MHz | 1.95 | 1.96 | **+0.4 %** |
-| Dhrystone v2.1 / MHz | 1.93 | 1.94 | **+0.4 %** |
+| CoreMark / MHz | 3.58 | 3.58 | **0 %** |
+| Dhrystone 4mcu / MHz | 2.01 | 2.02 | **+0.5 %** |
+| Dhrystone v2.1 / MHz | 1.99 | 2.00 | **+0.5 %** |
 
 The aggregate is flat; the per-bench distribution is bimodal with one outlier:
 
-- `nettle-aes` is the one big win (−12.2 % ms, IPC 0.80 → 0.91). Its 9.7 kB of S-box
+- `nettle-aes` is the one big win (−12.4 % ms, IPC 0.86 → 0.98). Its 9.7 kB of S-box
   `.rodata` — 3× any other bench — is hammered every round; with `.rodata` in ROM the
   two buses contend at the ROM port faster than the prefetch buffer can absorb. The
-  top stall cause is `Fetch wait state` in both builds (51 % under ROM, 62 % under
-  SRAM): the contention manifests as fetch waits.
+  contention shows as fetch waits: `Fetch wait state` falls from 33 % of the stall
+  cycles under ROM to 8 % under SRAM.
 - Every other bench is within ±2 %, most bit-identical, including benches with
-  substantial `.rodata`: `wikisort` (3.6 kB, −0.5 %), `qrduino` (2.5 kB, 0 %),
+  substantial `.rodata`: `wikisort` (3.6 kB, −0.4 %), `qrduino` (2.5 kB, 0 %),
   `coremark` (2.1 kB, 0 %), `huffbench` (2.0 kB, −0.1 %), `cubic` (1.7 kB, −0.3 %),
   `edn` (1.6 kB, −0.3 %), `matmult-int` (1.6 kB at 197 % of `.text`, 0 %). What matters
   is access density per cycle, not static size. `slre` (−2.0 %, 324 B) is the only
   other above-noise change.
 - No bench regresses: the startup copy loop is below noise even on short-runtime
-  Dhrystone (which gains +0.4 % from reduced `Proc_0` contention).
+  Dhrystone (which gains +0.5 % from reduced `Proc_0` contention).
 
 **Decision rule.** Keep `.rodata` in ROM by default. Pick `SRAM` only for workloads
 whose hot path hammers a sizeable lookup table every iteration (AES S-box, crypto
@@ -329,33 +332,35 @@ downside otherwise.
 | Aggregate | newlib | newlib-nano | Δ |
 |---|---:|---:|---:|
 | Embench Speed Score | 1.32 | 1.21 | **−8 %** |
-| CoreMark / MHz | 3.57 | 3.57 | **0 %** |
-| Dhrystone 4mcu / MHz | 1.95 | 1.61 | **−17 %** |
-| Dhrystone v2.1 / MHz | 1.93 | 1.60 | **−17 %** |
+| CoreMark / MHz | 3.58 | 3.58 | **0 %** |
+| Dhrystone 4mcu / MHz | 2.01 | 1.65 | **−18 %** |
+| Dhrystone v2.1 / MHz | 1.99 | 1.64 | **−18 %** |
 
 The aggregate hides a bimodal per-bench distribution:
 
 - Five libc-hot benches dominate: `tarfind` (+145 %), `statemate` (+48 %), `wikisort`
-  (+21 %), `huffbench` (+19 %), `md5sum` (+18 %). Their hot paths call
+  (+22 %), `huffbench` (+19 %), `md5sum` (+18 %). Their hot paths call
   `memcpy`/`memset`/`strcmp`/`strchr`; nano's byte loops multiply the dynamic
   instruction count per call by ~4×.
 - Nine benches are bit-identical (`aha-mont64`, `crc32`, `edn`, `matmult-int`,
   `minver`, `nettle-aes`, `nsichneu`, `primecount`, `ud`) and two more are within
   noise (`nbody` −0.1 %, `sglib-combined` −0.6 %): no libc in the timed body, no cost.
-- Every bench that loses more than 5 % also sees its top stall cause flip to
-  `Branch taken` (tarfind 87 %, statemate 56 %, wikisort 27 %, huffbench 31 %,
-  md5sum/sha-256 ~35–58 %): nano's `load + compare + branch per byte` loops. The
-  same signature identifies a libc call in any hot path.
+- The benches that lose most see their branch stall share rise: the top stall cause
+  of `tarfind` and `statemate` flips to `Branch taken` (87 % and 64 % of stall cycles,
+  from 19 % each under newlib), `huffbench`'s `Branch taken` share rises from 22 % to
+  37 % and `md5sum`'s `Branch not-taken` share from 48 % to 68 %: nano's
+  `load + compare + branch per byte` loops. The same signature identifies a libc call
+  in any hot path.
 - CoreMark's timed iteration is libc-free (cycle counts match newlib exactly; the
   binary's nano `memcpy`/`memset`/`strcpy` run only in init, teardown and
-  verification). Dhrystone is uniformly hit at −17 %: `Proc_0` is
+  verification). Dhrystone is uniformly hit at −18 %: `Proc_0` is
   `strcpy`/`strcmp`-dominated (plus `memcpy` on v2.1).
 
 **Decision rule.** newlib-nano is not a free code-size win on this core: firmware
 whose hot path includes string scanning, byte copies or formatted I/O pays between 0 %
 and +145 % per workload. Quantify against your actual firmware; on aggregate the
-Embench cost (−8 %) happens to match the `SCB=0` penalty, but the mechanisms are
-unrelated.
+Embench cost (−8 %) happens to be close to the `SCB=0` penalty (−9 %), but the
+mechanisms are unrelated.
 
 ## 4. Per-Benchmark Detail
 
@@ -386,27 +391,27 @@ pipeline.
 |---|---:|---:|---:|---:|---:|
 | aha-mont64 | 4004 | 5667 | 4671 | 4333 | 4333 |
 | crc32 | 4010 | 6966 | 4353 | 3657 | 3657 |
-| cubic | 3931 | 26853 | 7681 | 7199 | 7199 |
+| cubic | 3931 | 26839 | 7497 | 7133 | 7133 |
 | edn | 4010 | 12203 | 3535 | 3457 | 3457 |
-| huffbench | 4120 | 2577 | 2349 | 2248 | 2248 |
+| huffbench | 4120 | 2577 | 2348 | 2248 | 2248 |
 | matmult-int | 3985 | 8713 | 3551 | 3551 | 3551 |
 | md5sum | 4002 | 2368 | 1935 | 1999 | 1883 |
-| minver | 3998 | 13040 | 5720 | 4960 | 4960 |
-| nbody | 2808 | 13847 | 3652 | 3482 | 3482 |
-| nettle-aes | 4026 | 4846 | 4530 | 4137 | 4137 |
-| nettle-sha256 | 3997 | 4953 | 2763 | 2745 | 2745 |
+| minver | 3998 | 13022 | 5587 | 4910 | 4910 |
+| nbody | 2808 | 13842 | 3634 | 3478 | 3478 |
+| nettle-aes | 4026 | 4838 | 4335 | 4077 | 4077 |
+| nettle-sha256 | 3997 | 4953 | 2763 | 2744 | 2745 |
 | nsichneu | 4001 | 3424 | 3013 | 3013 | 3013 |
-| picojpeg | 4030 | 5385 | 3381 | 3406 | 3412 |
+| picojpeg | 4030 | 5384 | 3380 | 3405 | 3411 |
 | primecount | 3834 | 3611 | 2657 | 2657 | 2657 |
 | qrduino | 4253 | 4605 | 2999 | 2839 | 2879 |
 | sglib-combined | 3981 | 2986 | 2694 | 2652 | 2624 |
-| slre | 4010 | 2857 | 2876 | 2838 | 2837 |
-| st | 4080 | 16955 | 4472 | 3995 | 4022 |
+| slre | 4010 | 2856 | 2876 | 2838 | 2837 |
+| st | 4080 | 16941 | 4429 | 3995 | 4022 |
 | statemate | 4001 | 1276 | 1178 | 1160 | 1160 |
-| tarfind | 4033 | 3020 | 1313 | 1302 | 1302 |
-| ud | 3999 | 6402 | 4348 | 3634 | 3634 |
-| wikisort | 2779 | 3482 | 1605 | 1389 | 1385 |
-| **Geomean Speed/MHz** ↑ (ratio) | (1.000) | 0.72 | 1.25 | 1.32 | 1.32 |
+| tarfind | 4033 | 3019 | 1311 | 1301 | 1301 |
+| ud | 3999 | 6402 | 3603 | 3359 | 3359 |
+| wikisort | 2779 | 3453 | 1558 | 1364 | 1361 |
+| **Geomean Speed/MHz** ↑ (ratio) | (1.000) | 0.72 | 1.27 | 1.32 | 1.33 |
 
 ---
 
@@ -486,14 +491,16 @@ then parses the simulator's stdout for a numeric score identified by a regex
 ```
 
 The first capture group is the score. The match runs against the test
-log (`log/0/<name>-<mode>.log`).
+log (`log/0/<name>-std.log` or `log/0/<name>-c.log`).
 
 `run_benchmark` then:
 
 1. Prints the score with one line of context.
 2. Saves the asphalt trace (the raw log is `asphalt_<benchmark>.log` in the run
    directory) compressed with `zstandard` under
-   `benchmark_traces/latest/trace_<test>_<mode>_m<M>_c<C>_b<B>_mul<MUL>_div<DIV>_<toolchain>_<opt>_<variant>_<timestamp>.log.zst`.
+   `benchmark_traces/latest/trace_<test>_<mode>_m<M>_c<C>_b<B>[_mul<MUL>][_div<DIV>]_<toolchain>_<opt>_<variant>_<timestamp>.log.zst`
+   (`_mul` is present when `M_EXTENSION >= 1`, `_div` when `M_EXTENSION = 2`: a
+   Light trace is `…_m1_c1_b0_mul3_…`).
 3. Reports the binary size (text / rodata / data / bss) extracted from the
    ELF.
 
@@ -538,8 +545,9 @@ knob changes:
   4-cycle (iterative), or 16-cycle (small radix). Sets the per-multiply latency
   every `MUL` / `MULH*` instruction sees.
 - **`DIV_TYPE`** — Selects the divider microarchitecture: radix-8 (12-cycle),
-  radix-4 (17-cycle), or radix-2 (33-cycle). Sets the per-divide latency every
-  `DIV` / `REM` instruction sees.
+  radix-4 (17-cycle), or radix-2 (33-cycle). Sets the maximum per-divide latency
+  of every `DIV` / `REM` instruction; a short dividend (leading zero bytes)
+  finishes sooner.
 - **`B_EXTENSION = 0`** (no Zbb / Zba / Zbs / Zbc) — Bit-manipulation
   instructions (count leading/trailing zeros, rotate, sign-extend, single-bit
   extract / set / clear / invert, carry-less multiply, shift-add) are not
@@ -559,8 +567,11 @@ knob changes:
   Pure IPC ↔ clock-period trade-off.
 
 The trace-filename convention encodes the active RTL config (`m2_c4_b4_mul1_div3_…`),
-and the snapshot manifest records the persona or sweep index passed with
-`--rtl-config`, so a snapshot self-documents the configuration that produced it.
+and the snapshot manifest records the RTL parameter values stored in the traces
+plus a `persona` tag, which is `--persona` or, without it, inferred from a snapshot
+name that starts with `light`, `classic`, `performance` or `ultra`; the
+`--rtl-config` argument itself is not recorded. A snapshot thus self-documents the
+configuration that produced it.
 
 ### 6.4 Reproducing the published tables
 
@@ -570,15 +581,19 @@ persona's RTL itself through `--rtl-config`; the firmware knobs are edited in
 
 | Table | `run_config.json` knob(s) | Command | Snapshot |
 |---|---|---|---|
-| §2.1, §4.1 (per persona, `-O2`) | `OPTIMIZATION = "-O2"` | `./run_benchmark -a -j 8 --rtl-config <persona>` then `./benchmark_trace_snapshot <persona>_scb1_O2_xpacks` | `<persona>_scb1_O2_xpacks` |
+| §2.1, §4.1 (per persona, `-O2`) | `OPTIMIZATION = "-O2"` | `./run_benchmark -a -j 8 --rtl-config <persona>`, then `PYTHONPATH=../bin python3 -m benchmark_trace_tools.preprocess` (writes the `.stats.pkl` files the snapshot copies), then `./benchmark_trace_snapshot <persona>_scb1_O2_xpacks` | `<persona>_scb1_O2_xpacks` |
 | §2.2 (`-Os` / `-O3` columns) | `OPTIMIZATION = "-Os"` or `"-O3"` | same, snapshot `<persona>_scb1_Os_xpacks` / `_O3_xpacks` | `<persona>_scb1_O{s,3}_xpacks` |
-| §3.1 SCB=0 column | `SINGLE_CYCLE_BRANCH` default `0` | `./run_benchmark -a -j 8 --rtl-config performance` | `performance_scb0_O2_xpacks` |
-| §3.2 `.rodata`→SRAM column | `RODATA_LOCATION = "SRAM"` | same | `performance_scb1_O2_rodata-sram_xpacks` |
-| §3.3 newlib-nano column | `LIBC = "newlib-nano"` | same | `performance_scb1_O2_newlib-nano_xpacks` |
+| §3.1 SCB=0 column | `rtl_config` defaults set to the Performance persona's values, `SINGLE_CYCLE_BRANCH` default `0` | `./run_benchmark -a -j 8` (no `--rtl-config`: a persona pins `SINGLE_CYCLE_BRANCH=1`), then the preprocessing and snapshot steps of the first row | `performance_scb0_O2_xpacks` |
+| §3.2 `.rodata`→SRAM column | `RODATA_LOCATION = "SRAM"` | `./run_benchmark -a -j 8 --rtl-config performance`, then the preprocessing and snapshot steps of the first row | `performance_scb1_O2_rodata-sram_xpacks` |
+| §3.3 newlib-nano column | `LIBC = "newlib-nano"` | same as §3.2, preprocessing and snapshot included | `performance_scb1_O2_newlib-nano_xpacks` |
 | §2.1 area row | — | `cd synthesis/synopsys && ./run_syn -rtl_config light,classic,performance,ultra` (per-config results under `results_sweep/persona_<name>/`) | — |
 
-`./run_lint --sweep-mode personas` lints the same four configurations. Compare a
-fresh run against a stored snapshot with `bench_compare` (§7.2).
+The scores themselves are the `[done] … — <score>` lines `./run_benchmark -j N`
+prints (the `Result:` line of each benchmark in a sequential run); preprocessing is
+needed only for a snapshot.
+
+`./run_lint --sweep-mode personas` lints the four personas and their four `-dbg`
+twins. Compare a fresh run against a stored snapshot with `bench_compare` (§7.2).
 
 ---
 
@@ -594,7 +609,7 @@ Every `./run_benchmark` call leaves:
 
 ```
 benchmark_traces/latest/
-└── trace_<test>_<mode>_m<M>_c<C>_b<B>_mul<MUL>_div<DIV>_<toolchain>_<opt>_<variant>_<timestamp>.log.zst
+└── trace_<test>_<mode>_m<M>_c<C>_b<B>[_mul<MUL>][_div<DIV>]_<toolchain>_<opt>_<variant>_<timestamp>.log.zst
 ```
 
 Decompress with `zstd -d` (or use the Python `zstandard` module). The zst file
@@ -633,7 +648,7 @@ imports, so they are run through the wrappers in `sim/rtl_sim/run/` or as
 | Invocation | What it does |
 |---|---|
 | `./run_benchmark [name] [-a] [-j N] [-m auto\|std\|comp] [--rtl-config N\|persona] [--dump] [<./run flags>]` | Build, run, extract the score, save the trace (§6.1). Trailing `./run` variant flags pass through |
-| `./benchmark_trace_snapshot [<name> [--desc TEXT] [--persona NAME] [--force] [--update -y]]` | Snapshot all benchmarks under the current config into `benchmark_traces/snapshots/<name>/` (manifest + `.stats.pkl`, no raw log); with no argument, list the existing snapshots |
+| `./benchmark_trace_snapshot [<name> [--desc TEXT] [--persona NAME] [--dir DIR] [--force] [--update [-y]]]` | Copy the most recent `.stats.pkl` of each benchmark in `benchmark_traces/latest/` (run the preprocessing first) into `benchmark_traces/snapshots/<name>/` (manifest + `.stats.pkl`, no raw log); with no argument, list the existing snapshots |
 | `PYTHONPATH=../bin python3 -m benchmark_trace_tools.bench_compare [snap ...] [--attr score\|text_size\|total_size\|ipc\|branch_miss] [--suite embench]` | Tabulate one attribute per benchmark across the named snapshots and `latest/`; with `--suite embench` adds the Embench Speed Score and GSD (geometric standard deviation) row. No snapshot lists them; one snapshot compares it against `latest/` |
 | `./benchmark_trace_viewer [--no-preprocess] [--workers N] [--summary]` | Preprocess new/stale traces (`preprocess.py`: IPC, stall causes, n-grams, dependency chains into `.stats.pkl`) and open the Streamlit dashboard — instruction mix, branches, hot code, memory access patterns, register dependencies. Uses `~/arvern_env` if present |
 
@@ -651,10 +666,13 @@ the Performance persona:
 ```bash
 # Config A: SCB=1 (run_config.json default)
 ./run_benchmark -a -j 8 --rtl-config performance
+PYTHONPATH=../bin python3 -m benchmark_trace_tools.preprocess
 ./benchmark_trace_snapshot performance_scb1_O2_xpacks --desc "Performance, SCB=1, -O2"
 
-# Config B: edit run_config.json — SINGLE_CYCLE_BRANCH default 0
-./run_benchmark -a -j 8 --rtl-config performance
+# Config B: edit run_config.json — rtl_config defaults = the Performance persona's
+# values with SINGLE_CYCLE_BRANCH 0; no --rtl-config (a persona pins SCB=1)
+./run_benchmark -a -j 8
+PYTHONPATH=../bin python3 -m benchmark_trace_tools.preprocess
 ./benchmark_trace_snapshot performance_scb0_O2_xpacks --desc "Performance, SCB=0, -O2"
 
 # Compare
@@ -662,8 +680,8 @@ PYTHONPATH=../bin python3 -m benchmark_trace_tools.bench_compare \
     performance_scb1_O2_xpacks performance_scb0_O2_xpacks --attr ipc --suite embench
 ```
 
-The snapshot manifest captures the RTL config that produced it, including the
-persona or index passed with `--rtl-config`, so old snapshots remain interpretable
+The snapshot manifest captures the RTL parameter values that produced it and a
+persona tag (`--persona`, or inferred from the snapshot name), so old snapshots remain interpretable
 after RTL changes. Snapshots are human-readable JSON + light PKL state, so they
 version-control well.
 

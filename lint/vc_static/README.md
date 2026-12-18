@@ -1,6 +1,6 @@
 # VC Static Lint
 
-Signoff-grade structural lint for the arvern RTL. Separate from and additional
+Signoff-grade structural lint for the aRVern RTL. Separate from and additional
 to the Verilator lint in `sim/rtl_sim/run/run_lint`; neither replaces the other.
 
 ## Usage
@@ -37,7 +37,7 @@ python3 ../../synthesis/synopsys/gen_rtl_params.py --list-configs
 Rule policy is in `rules.tcl` and waivers in `waivers.tcl`; both are commented
 in place.
 
-`CODING_PARAMETER_NOT_USED` is enabled against the tool default, but it belongs
+`CODING_PARAMETER_NOT_USED` is enabled (the tool default is off), but it belongs
 to LANGUAGE_CHECK, so it reports only under `-lang` — a clean structural sweep
 says nothing about dead parameters. Verilator's `UNUSEDPARAM` is the check that
 runs on every config in seconds; this is the signoff-side backstop for a VC-only

@@ -45,6 +45,11 @@ module ahb_waitstate_inserter #(
 
     input  wire     [31:0] number_ws_i,
     input  wire            random_ws_en_i,
+    input  wire            ws_now_en_i,              // 1: ws_now_i (cache_timing_model) is added to the wait states of the
+    input  wire     [31:0] ws_now_i,                 //    transfer in its address phase; 0: number_ws_i / random_ws_en_i alone
+    input  wire            discard_i,                // the data phase in progress is a fetch the core will drop (cache_inst_discard_o,
+                                                     //    qualified by the bus system): read data is poisoned, and a wait-stated
+                                                     //    phase completes at once without reaching the subordinate (as an I-cache may)
 
 // AHB INTERFACE (TO FABRIC OR MANAGER)
     input  wire     [31:0] haddr_i,
@@ -81,6 +86,7 @@ module ahb_waitstate_inserter #(
 //=============================================================================
 
 wire                   enable_wait_states;
+wire            [31:0] ws_cur;                       // wait states of the transfer in its address phase
 
 wire                   aph_valid;
 reg             [31:0] aph_wait_nxt;
@@ -89,6 +95,8 @@ reg             [31:0] aph_wait_cnt;
 wire                   ahb_buffer_sel;
 wire                   aph_transparent;
 wire                   dph_transparent;
+wire                   dph_cut;
+wire            [31:0] wait_cnt_eff;
 
 reg             [31:0] buf_haddr;
 reg     [HAUSER_W-1:0] buf_hauser;
@@ -106,7 +114,7 @@ reg                    buf_hsel;
 //   ahb_bus_system_inst.ahb_waitstate_inserter_sram_x_inst.err_word_en   = 1'b1;
 // A READ of the word at err_word_addr is squashed downstream and answered with
 // err_word_ws OKAY wait cycles followed by a standard 2-cycle AHB ERROR.
-// Intended for zero-wait-state (base variant) runs; see doc/verification_guide.md §6, "err_word hook".
+// Intended for zero-wait-state (base variant) runs; see doc/verification_guide.md §7, "err_word hook".
 reg                    err_word_en   = 1'b0;         // default: feature disabled
 reg             [31:0] err_word_addr = 32'hFFFFFFFF; // word compare on [31:2]
 reg             [31:0] err_word_ws   = 32'd0;        // OKAY wait cycles before ERROR
@@ -136,25 +144,32 @@ always @(posedge hclk_i or negedge hresetn_i) begin
     if (!hresetn_i) begin
         aph_wait_nxt    <= enable_wait_states ? (random_ws_en_i ? $urandom_range(0, number_ws_i+1) : number_ws_i) : 0;
         aph_wait_cnt    <= 0;
-    
+
     end else if (aph_valid) begin
         aph_wait_nxt    <= enable_wait_states ? (random_ws_en_i ? $urandom_range(0, number_ws_i+1) : number_ws_i) : 0;
-        aph_wait_cnt    <= aph_wait_nxt;
+        aph_wait_cnt    <= ws_cur;
 
+    end else if (dph_cut) begin
+        aph_wait_cnt    <= 0;
     end else if (aph_wait_cnt!=0) begin
         aph_wait_cnt    <= aph_wait_cnt-1;
     end
 end
 
 // Control the address phase muxes and data phase muxes
-assign  ahb_buffer_sel   = (aph_wait_cnt==1);
-assign  aph_transparent  = (aph_wait_cnt==0) && (aph_wait_nxt==0);
-assign  dph_transparent  = (aph_wait_cnt==0);
+// A discarded fetch still waiting completes now; its buffered address phase is
+// never replayed to the subordinate.
+assign  dph_cut          = discard_i && (aph_wait_cnt!=0) && !err_active;
+assign  wait_cnt_eff     = dph_cut ? 32'd0 : aph_wait_cnt;
+assign  ahb_buffer_sel   = (wait_cnt_eff==1);
+assign  ws_cur           = ws_now_en_i ? (ws_now_i + aph_wait_nxt) : aph_wait_nxt;
+assign  aph_transparent  = (wait_cnt_eff==0) && (ws_cur==0);
+assign  dph_transparent  = (wait_cnt_eff==0);
 
 // State register
 always @(posedge hclk_i or negedge hresetn_i) begin
     if (!hresetn_i) begin
-        buf_haddr       <=  32'h00000000; 
+        buf_haddr       <=  32'h00000000;
         buf_hauser      <=  {HAUSER_W{1'b0}};
         buf_hprot       <=   4'b0000;
         buf_hready      <=   1'b1;
@@ -253,7 +268,7 @@ end
 //=============================================================================
 
 // Address Phase signals
-assign   s_haddr_o       =  (aph_transparent ?  haddr_i       :  (ahb_buffer_sel ?  buf_haddr   :  32'h00000000   )); 
+assign   s_haddr_o       =  (aph_transparent ?  haddr_i       :  (ahb_buffer_sel ?  buf_haddr   :  32'h00000000   ));
 assign   s_hauser_o      =  (aph_transparent ?  hauser_i      :  (ahb_buffer_sel ?  buf_hauser  : {HAUSER_W{1'b0}}));
 assign   s_hprot_o       =  (aph_transparent ?  hprot_i       :  (ahb_buffer_sel ?  buf_hprot   :   4'b0000       ));
 // HREADY into the subordinate: the bus HREADY whenever the subordinate may be in a data
@@ -267,7 +282,7 @@ assign   s_hsel_o        = ((aph_transparent ?  hsel_i        :  (ahb_buffer_sel
 
 // Data Phase signals
 assign   s_hwdata_o      =  (dph_transparent ?  hwdata_i      :   32'h00000000   );
-assign   hrdata_o        =  err_active ?  32'h00000000                                  : (dph_transparent ?  s_hrdata_i    :   32'h00000000   );
+assign   hrdata_o        =  (err_active | discard_i) ?  32'h00000000                   : (dph_transparent ?  s_hrdata_i    :   32'h00000000   );
 assign   hresp_o         =  err_active ? ((err_state==ERR_PH1) | (err_state==ERR_PH2)) : (dph_transparent ?  s_hresp_i     :    1'b0          );
 assign   hreadyout_o     =  err_active ?  (err_state==ERR_PH2)                         : (dph_transparent ?  s_hreadyout_i :    1'b0          );
 

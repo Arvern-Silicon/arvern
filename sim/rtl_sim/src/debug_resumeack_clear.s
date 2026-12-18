@@ -22,7 +22,7 @@ main:
     csrsi 0x744, 8                  # mnstatus.NMIE = 1
     csrw  mstatush, x0              # mstatus.MDT   = 0
     li    x31, 0x11111111
-    li    t1, 0x80000000
+    li    t1, 0x81000000            # mailbox in the non-executable SRAM (never cached by the bench)
 spin:
     lw    t0, 0(t1)
     beqz  t0, spin

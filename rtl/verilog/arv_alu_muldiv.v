@@ -93,6 +93,8 @@ wire                      div_op1_is_neg;
 wire                      div_op2_is_neg;
 wire               [31:0] div_dividend;
 wire               [31:0] div_divisor;
+wire                [3:0] div_lz_byte;
+wire                [3:0] div_lz_nonet;
 wire               [31:0] result_div;
 
 //////======================================================================================================================//////
@@ -386,6 +388,8 @@ generate
         assign      div_start                  =  1'b0;
         assign      div_dividend               = 32'h00000000;
         assign      div_divisor                = 32'h00000000;
+        assign      div_lz_byte                = 4'h0;
+        assign      div_lz_nonet               = 4'h0;
         assign      div_partial_rem            = 35'h000000000;
         assign      div_result_tmp             = 32'h00000000;
         assign      div_done                   = div_select_i;  // Don't block the CPU in case a DIV instruction is read
@@ -401,6 +405,7 @@ generate
         //%Warning-UNUSEDSIGNAL:
         wire [31:0] div_dividend_unused        = div_dividend;
         wire [31:0] div_divisor_unused         = div_divisor;
+        wire  [7:0] div_lz_unused              = {div_lz_byte, div_lz_nonet};
         wire        div_is_signed_unused       = div_is_signed;
         wire [34:0] div_partial_rem_unused     = div_partial_rem;
         wire [31:0] div_result_tmp_unused      = div_result_tmp;
@@ -434,6 +439,18 @@ generate
         assign      div_dividend       = (({32{div_op1_is_neg}} ^ ex_operand1_i)+{31'h00000000, div_op1_is_neg}) & {32{div_mode_enable}};
         assign      div_divisor        = (({32{div_op2_is_neg}} ^ ex_operand2_i)+{31'h00000000, div_op2_is_neg}) & {32{div_mode_enable}};
 
+        // Leading-zero classes of |dividend|, one-hot (top 24/16/8/0 bits zero; 27/18/9/0 for radix-8):
+        // the leading all-zero quotient digits are skipped. Never on a divide by zero, whose
+        // quotient must come out all ones.
+        wire        div_lz24           = ~div_by_zero & ~(|div_dividend[31: 8]);
+        wire        div_lz16           = ~div_by_zero & ~(|div_dividend[31:16]);
+        wire        div_lz8            = ~div_by_zero & ~(|div_dividend[31:24]);
+        wire        div_lz27           = ~div_by_zero & ~(|div_dividend[31: 5]);
+        wire        div_lz18           = ~div_by_zero & ~(|div_dividend[31:14]);
+        wire        div_lz9            = ~div_by_zero & ~(|div_dividend[31:23]);
+        assign      div_lz_byte        = {div_lz24, div_lz16 & ~div_lz24, div_lz8 & ~div_lz16, ~div_lz8};
+        assign      div_lz_nonet       = {div_lz27, div_lz18 & ~div_lz27, div_lz9 & ~div_lz18, ~div_lz9};
+
         // Partial results
         assign      div_partial_rem    = shared_partial[66:32];
         assign      div_result_tmp     = shared_partial[31:0];
@@ -448,8 +465,14 @@ generate
     //------------------------------------------------------------------------------------------------
     if (DIV_12C_EN) begin : DIV_12_CYCLES
 
-        // Radix-8 division needs 1+11 cycles
-        assign      div_counter_init            = 6'd10;
+        // Radix-8 division needs 1+11 cycles, fewer by 3/6/9 digits for a short dividend
+        assign      div_counter_init            = ({6{div_lz_nonet[3]}} & 6'd1) | ({6{div_lz_nonet[2]}} & 6'd4) |
+                                                  ({6{div_lz_nonet[1]}} & 6'd7) | ({6{div_lz_nonet[0]}} & 6'd10);
+        wire [31:0] div_dividend_sh             = ({32{div_lz_nonet[3]}} & {div_dividend[ 4:0], 27'h0}) |
+                                                  ({32{div_lz_nonet[2]}} & {div_dividend[13:0], 18'h0}) |
+                                                  ({32{div_lz_nonet[1]}} & {div_dividend[22:0],  9'h0}) |
+                                                  ({32{div_lz_nonet[0]}} &  div_dividend);
+        wire  [3:0] div_lz_byte_unused          = div_lz_byte;
 
         // Build multiples of the divisor
         wire [34:0] div_divisor_x1              = {2'b00,                     1'b0, div_divisor} ; // 1×divisor
@@ -490,7 +513,7 @@ generate
                                                                                  (3'b000 & {2'b11, ~div_done});
 
         // Partial remainder
-        assign      div_partial_rem_init        = {32'h00000000, div_dividend[31:29]};
+        assign      div_partial_rem_init        = {32'h00000000, div_dividend_sh[31:29]};
         assign      div_partial_rem_nxt         = (div_partial_rem_sub_q_digit==3'b111) ? {div_partial_rem_sub7[32:0], div_result_tmp[31:29]} :
                                                   (div_partial_rem_sub_q_digit==3'b110) ? {div_partial_rem_sub6[32:0], div_result_tmp[31:29]} :
                                                   (div_partial_rem_sub_q_digit==3'b101) ? {div_partial_rem_sub5[32:0], div_result_tmp[31:29]} :
@@ -501,7 +524,7 @@ generate
                                                                                           {div_partial_rem[32:0],      div_result_tmp[31:29]} ;
 
         // Division Result register
-        assign      div_result_tmp_init         = {div_dividend[28:0],   3'b000};
+        assign      div_result_tmp_init         = {div_dividend_sh[28:0], 3'b000};
         assign      div_result_tmp_nxt          = {div_result_tmp[28:0]  , div_partial_rem_sub_q_digit     } ;
         wire [31:0] div_result_tmp_nxt_last     = {div_result_tmp[29:0]  , div_partial_rem_sub_q_digit[2:1]} ; // for the last cycle we take 1 bit less
 
@@ -524,8 +547,14 @@ generate
     //------------------------------------------------------------------------------------------------
     end else if (DIV_17C_EN) begin : DIV_17_CYCLES
 
-        // Radix-4 division needs 1+16 cycles
-        assign      div_counter_init            =  6'd15;
+        // Radix-4 division needs 1+16 cycles, fewer by 4/8/12 digits for a short dividend
+        assign      div_counter_init            = ({6{div_lz_byte[3]}} & 6'd3) | ({6{div_lz_byte[2]}} & 6'd7) |
+                                                  ({6{div_lz_byte[1]}} & 6'd11) | ({6{div_lz_byte[0]}} & 6'd15);
+        wire [31:0] div_dividend_sh             = ({32{div_lz_byte[3]}} & {div_dividend[ 7:0], 24'h0}) |
+                                                  ({32{div_lz_byte[2]}} & {div_dividend[15:0], 16'h0}) |
+                                                  ({32{div_lz_byte[1]}} & {div_dividend[23:0],  8'h0}) |
+                                                  ({32{div_lz_byte[0]}} &  div_dividend);
+        wire  [3:0] div_lz_nonet_unused         = div_lz_nonet;
 
         // Build multiples of the divisor
         wire [33:0] div_divisor_x1              = {1'b0,        1'b0,  div_divisor} ; // 1×divisor
@@ -549,14 +578,14 @@ generate
                                                                                  2'b00 ;
 
         // Partial remainder
-        assign      div_partial_rem_init        = {1'h0, 32'h00000000, div_dividend[31:30]};
+        assign      div_partial_rem_init        = {1'h0, 32'h00000000, div_dividend_sh[31:30]};
         assign      div_partial_rem_nxt         =  div_partial_rem_sub3_is_pos ? {2'h0, div_partial_rem_sub3[31:0], div_result_tmp[31:30]} :
                                                    div_partial_rem_sub2_is_pos ? {2'h0, div_partial_rem_sub2[31:0], div_result_tmp[31:30]} :
                                                    div_partial_rem_sub1_is_pos ? {2'h0, div_partial_rem_sub1[31:0], div_result_tmp[31:30]} :
                                                                                  {2'h0, div_partial_rem[31:0],      div_result_tmp[31:30]} ;
 
         // Division Result register
-        assign      div_result_tmp_init         = {div_dividend[29:0],   2'b00};
+        assign      div_result_tmp_init         = {div_dividend_sh[29:0], 2'b00};
         assign      div_result_tmp_nxt          = {div_result_tmp[29:0], div_partial_rem_sub_q_digit};
 
         // Format result for the output stage
@@ -576,8 +605,14 @@ generate
     //------------------------------------------------------------------------------------------------
     end else if (DIV_33C_EN) begin : DIV_33_CYCLES
 
-        // Radix-2 division needs 1+32 cycles
-        assign      div_counter_init            =  6'd31;
+        // Radix-2 division needs 1+32 cycles, fewer by 8/16/24 for a short dividend
+        assign      div_counter_init            = ({6{div_lz_byte[3]}} & 6'd7) | ({6{div_lz_byte[2]}} & 6'd15) |
+                                                  ({6{div_lz_byte[1]}} & 6'd23) | ({6{div_lz_byte[0]}} & 6'd31);
+        wire [31:0] div_dividend_sh             = ({32{div_lz_byte[3]}} & {div_dividend[ 7:0], 24'h0}) |
+                                                  ({32{div_lz_byte[2]}} & {div_dividend[15:0], 16'h0}) |
+                                                  ({32{div_lz_byte[1]}} & {div_dividend[23:0],  8'h0}) |
+                                                  ({32{div_lz_byte[0]}} &  div_dividend);
+        wire  [3:0] div_lz_nonet_unused         = div_lz_nonet;
 
         // Remainder
         wire [32:0] div_partial_rem_sub         = (div_partial_rem[32:0] - {1'b0, div_divisor});
@@ -586,12 +621,12 @@ generate
         wire        div_partial_rem_sub_is_pos  = ~div_partial_rem_sub[32];
 
         // Partial remainder
-        assign      div_partial_rem_init        = {2'h0, 32'h00000000, div_dividend[31]};
+        assign      div_partial_rem_init        = {2'h0, 32'h00000000, div_dividend_sh[31]};
         assign      div_partial_rem_nxt         =  div_partial_rem_sub_is_pos ? {3'h0, div_partial_rem_sub[31:0], div_result_tmp[31]} :
                                                                                 {3'h0, div_partial_rem[31:0],     div_result_tmp[31]} ;
 
         // Division Result register
-        assign      div_result_tmp_init         = {div_dividend[30:0],   1'b0};
+        assign      div_result_tmp_init         = {div_dividend_sh[30:0], 1'b0};
         assign      div_result_tmp_nxt          = {div_result_tmp[30:0], div_partial_rem_sub_is_pos};
 
         // Format result for the output stage

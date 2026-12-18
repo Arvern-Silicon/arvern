@@ -40,18 +40,13 @@ module  arv_int_registers (
 // REGISTER READ DURING DECODE PHASE (FOR ALU & BRANCHES)
     input  wire     [4:0] id_reg_src1_sel_i,
     input  wire     [4:0] id_reg_src2_sel_i,
-    input  wire     [4:0] id_branch_rs1_fast_sel_i,
-    input  wire     [4:0] id_branch_rs2_fast_sel_i,
     output wire    [31:0] id_reg_src1_rdata_w_fwd_o,
     output wire    [31:0] id_reg_src2_rdata_w_fwd_o,
-    output wire    [31:0] id_branch_rs1_rdata_w_fwd_o,
-    output wire    [31:0] id_branch_rs2_rdata_w_fwd_o,
 
 // REGISTER READ DURING EXECUTION PHASE (FOR LOAD-STORE AND UOP SEQUENCER)
     input  wire    [31:0] ex_uop_src1_sel_i,
     input  wire    [31:0] id_uop_src1_sel_i,
     input  wire    [31:0] ex_uop_src2_sel_i,
-    input  wire     [4:0] ex_reg_src1_sel_i,
     input  wire     [4:0] ex_reg_src2_sel_i,
     output wire    [31:0] ex_reg_src1_rdata_wo_fwd_o,
     output wire    [31:0] ex_reg_src2_rdata_wo_fwd_o,
@@ -105,18 +100,11 @@ wire               [31:0] wb_reg_dest_wdata;
 
 wire                      ex_reg_src1_eq_dest;
 wire                      ex_reg_src2_eq_dest;
-wire                      ex_branch_rs1_eq_dest;
-wire                      ex_branch_rs2_eq_dest;
 wire                      wb_reg_src1_eq_dest;
 wire                      wb_reg_src2_eq_dest;
-wire                      wb_branch_rs1_eq_dest;
-wire                      wb_branch_rs2_eq_dest;
 
 wire               [33:0] id_reg_src1_sel_1hot;
 wire               [33:0] id_reg_src2_sel_1hot;
-wire               [33:0] id_branch_rs1_sel_1hot;
-wire               [33:0] id_branch_rs2_sel_1hot;
-wire               [31:0] ex_reg_src1_sel_1hot;
 wire               [31:0] ex_reg_src2_sel_1hot;
 
 wire               [31:0] reg_x00_zero_read;
@@ -154,8 +142,6 @@ wire               [31:0] reg_x31_t6_read;
 
 wire               [31:0] id_reg_src1_rdata_wo_fwd;
 wire               [31:0] id_reg_src2_rdata_wo_fwd;
-wire               [31:0] id_branch_rs1_rdata_wo_fwd;
-wire               [31:0] id_branch_rs2_rdata_wo_fwd;
 
 wire                      ex_uop_ret_shadow_valid;
 wire                [4:0] shadow_sel;
@@ -550,9 +536,12 @@ assign shadow_wr_from_wb          =  wb_reg_dest_wr & (wb_reg_dest_sel_i   == sh
 wire       shadow_load_hold     = ex_uop_mv_gated | dm_gpr_wen_i;
 wire       shadow_sel_jalr_load = id_opcode_jalr_i    & ~id_jalr_shadow_valid & ~shadow_load_hold;
 wire       shadow_sel_ret_load  = ex_uop_ret_branch_i & ~ex_uop_ret_shadow_valid;
-wire       shadow_sel_en        = shadow_sel_jalr_load | shadow_sel_ret_load;
+// An EX-stage write to x1 (in practice the link of a call) re-arms the shadow to x1 with the
+// written value, so the callee's return hits after an indirect call through another register.
+wire       shadow_rearm_x1      = ex_reg_dest_wr & (ex_reg_dest_sel_mux == 5'd1) & ~ex_uop_ret_shadow_valid;
+wire       shadow_sel_en        = shadow_sel_jalr_load | shadow_sel_ret_load | shadow_rearm_x1;
 wire [4:0] shadow_sel_nxt       = shadow_sel_jalr_load ? id_reg_src1_sel_i :
-                                  shadow_sel_ret_load  ? 5'd1              : shadow_sel;
+                                  (shadow_sel_ret_load | shadow_rearm_x1) ? 5'd1 : shadow_sel;
 
 arv_dff #(.WIDTH(5), .RST_VAL(C_EXT_EN ? 5'd13 : 5'd1), .ARST_EN(ARST_EN)) u_shadow_sel (
                                                     .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(shadow_sel_en),
@@ -563,10 +552,10 @@ arv_dff #(.WIDTH(5), .RST_VAL(C_EXT_EN ? 5'd13 : 5'd1), .ARST_EN(ARST_EN)) u_sha
 // For UOP branch (CM.POPRET/POPRETZ), use reg_x01_ra_read directly (no 32:1 mux
 // needed). x1 will be updated by the pop sequence before the branch at counter=0.
 // On a JALR miss with rs1 in the RV32E-absent upper half, force the load to 0.
-wire        shadow_rdata_en  = shadow_sel_jalr_load | shadow_sel_ret_load | shadow_wr_from_ex | shadow_wr_from_wb;
+wire        shadow_rdata_en  = shadow_sel_jalr_load | shadow_sel_ret_load | shadow_rearm_x1 | shadow_wr_from_ex | shadow_wr_from_wb;
 wire [31:0] shadow_rdata_nxt = shadow_sel_jalr_load ? (rv32e_load_zero ? 32'h00000000 : id_reg_src1_rdata_w_fwd_o) :
                                shadow_sel_ret_load  ?  reg_x01_ra_read   :
-                               shadow_wr_from_ex     ?  ex_reg_dest_wdata :
+                              (shadow_rearm_x1 | shadow_wr_from_ex) ?  ex_reg_dest_wdata :
                                shadow_wr_from_wb     ?  wb_reg_dest_wdata : id_jalr_shadow_rdata_o;
 
 arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_shadow_rdata (
@@ -606,14 +595,6 @@ assign ex_reg_src2_eq_dest        =  (id_reg_src2_sel_i==ex_reg_dest_sel_i) & ~e
 
 assign wb_reg_src1_eq_dest        =  (id_reg_src1_sel_i==wb_reg_dest_sel_i) & ~wb_reg_dest_sel_1hot[0] & wb_reg_dest_wr & ~rv32e_wb_dest_upper & ~ex_reg_src1_eq_dest;
 assign wb_reg_src2_eq_dest        =  (id_reg_src2_sel_i==wb_reg_dest_sel_i) & ~wb_reg_dest_sel_1hot[0] & wb_reg_dest_wr & ~rv32e_wb_dest_upper & ~ex_reg_src2_eq_dest;
-
-// Forwarding comparators for fast-path branch rs1 & rs2 - same `_i` vs `_mux` rationale and
-// UOP-stall invariant as above.
-assign ex_branch_rs1_eq_dest      =  (id_branch_rs1_fast_sel_i==ex_reg_dest_sel_i) & ~ex_reg_dest_sel_1hot[0] & ex_reg_dest_wr & ~rv32e_ex_dest_upper;
-assign ex_branch_rs2_eq_dest      =  (id_branch_rs2_fast_sel_i==ex_reg_dest_sel_i) & ~ex_reg_dest_sel_1hot[0] & ex_reg_dest_wr & ~rv32e_ex_dest_upper;
-
-assign wb_branch_rs1_eq_dest      =  (id_branch_rs1_fast_sel_i==wb_reg_dest_sel_i) & ~wb_reg_dest_sel_1hot[0] & wb_reg_dest_wr & ~rv32e_wb_dest_upper & ~ex_branch_rs1_eq_dest;
-assign wb_branch_rs2_eq_dest      =  (id_branch_rs2_fast_sel_i==wb_reg_dest_sel_i) & ~wb_reg_dest_sel_1hot[0] & wb_reg_dest_wr & ~rv32e_wb_dest_upper & ~ex_branch_rs2_eq_dest;
 
 // Destination Register selector.
 //
@@ -693,46 +674,6 @@ assign id_reg_src1_rdata_w_fwd_o  = (id_reg_src1_rdata_wo_fwd & {32{~(wb_reg_src
                                     (ex_reg_dest_wdata        & {32{id_reg_src1_sel_1hot[32]}})                     |
                                     (wb_reg_dest_wdata        & {32{id_reg_src1_sel_1hot[33]}})                     ;
 
-// Branch source register 1 read mux: fast-path rs1 read via the earlier-arriving id_branch_rs1_fast_sel_i select.
-assign id_branch_rs1_sel_1hot     = {wb_branch_rs1_eq_dest, ex_branch_rs1_eq_dest, (32'h00000001 << id_branch_rs1_fast_sel_i)};
-assign id_branch_rs1_rdata_wo_fwd = (reg_x00_zero_read    & {32{id_branch_rs1_sel_1hot[ 0]}})   |
-                                    (reg_x01_ra_read      & {32{id_branch_rs1_sel_1hot[ 1]}})   |
-                                    (reg_x02_sp_read      & {32{id_branch_rs1_sel_1hot[ 2]}})   |
-                                    (reg_x03_gp_read      & {32{id_branch_rs1_sel_1hot[ 3]}})   |
-                                    (reg_x04_tp_read      & {32{id_branch_rs1_sel_1hot[ 4]}})   |
-                                    (reg_x05_t0_read      & {32{id_branch_rs1_sel_1hot[ 5]}})   |
-                                    (reg_x06_t1_read      & {32{id_branch_rs1_sel_1hot[ 6]}})   |
-                                    (reg_x07_t2_read      & {32{id_branch_rs1_sel_1hot[ 7]}})   |
-                                    (reg_x08_s0_read      & {32{id_branch_rs1_sel_1hot[ 8]}})   |
-                                    (reg_x09_s1_read      & {32{id_branch_rs1_sel_1hot[ 9]}})   |
-                                    (reg_x10_a0_read      & {32{id_branch_rs1_sel_1hot[10]}})   |
-                                    (reg_x11_a1_read      & {32{id_branch_rs1_sel_1hot[11]}})   |
-                                    (reg_x12_a2_read      & {32{id_branch_rs1_sel_1hot[12]}})   |
-                                    (reg_x13_a3_read      & {32{id_branch_rs1_sel_1hot[13]}})   |
-                                    (reg_x14_a4_read      & {32{id_branch_rs1_sel_1hot[14]}})   |
-                                    (reg_x15_a5_read      & {32{id_branch_rs1_sel_1hot[15]}})   |
-                                    (reg_x16_a6_read      & {32{id_branch_rs1_sel_1hot[16]}})   |
-                                    (reg_x17_a7_read      & {32{id_branch_rs1_sel_1hot[17]}})   |
-                                    (reg_x18_s2_read      & {32{id_branch_rs1_sel_1hot[18]}})   |
-                                    (reg_x19_s3_read      & {32{id_branch_rs1_sel_1hot[19]}})   |
-                                    (reg_x20_s4_read      & {32{id_branch_rs1_sel_1hot[20]}})   |
-                                    (reg_x21_s5_read      & {32{id_branch_rs1_sel_1hot[21]}})   |
-                                    (reg_x22_s6_read      & {32{id_branch_rs1_sel_1hot[22]}})   |
-                                    (reg_x23_s7_read      & {32{id_branch_rs1_sel_1hot[23]}})   |
-                                    (reg_x24_s8_read      & {32{id_branch_rs1_sel_1hot[24]}})   |
-                                    (reg_x25_s9_read      & {32{id_branch_rs1_sel_1hot[25]}})   |
-                                    (reg_x26_s10_read     & {32{id_branch_rs1_sel_1hot[26]}})   |
-                                    (reg_x27_s11_read     & {32{id_branch_rs1_sel_1hot[27]}})   |
-                                    (reg_x28_t3_read      & {32{id_branch_rs1_sel_1hot[28]}})   |
-                                    (reg_x29_t4_read      & {32{id_branch_rs1_sel_1hot[29]}})   |
-                                    (reg_x30_t5_read      & {32{id_branch_rs1_sel_1hot[30]}})   |
-                                    (reg_x31_t6_read      & {32{id_branch_rs1_sel_1hot[31]}})   ;
-
-// Branch source register 1 including ongoing-writes
-assign id_branch_rs1_rdata_w_fwd_o = (id_branch_rs1_rdata_wo_fwd & {32{~(wb_branch_rs1_eq_dest | ex_branch_rs1_eq_dest)}}) |
-                                     (ex_reg_dest_wdata          & {32{id_branch_rs1_sel_1hot[32]}})                       |
-                                     (wb_reg_dest_wdata          & {32{id_branch_rs1_sel_1hot[33]}})                       ;
-
 // Source register 2 read mux
 assign id_reg_src2_rdata_wo_fwd   = (reg_x00_zero_read    & {32{id_reg_src2_sel_1hot[ 0]}})   |
                                     (reg_x01_ra_read      & {32{id_reg_src2_sel_1hot[ 1]}})   |
@@ -772,44 +713,6 @@ assign id_reg_src2_rdata_w_fwd_o  = (id_reg_src2_rdata_wo_fwd & {32{~(wb_reg_src
                                     (ex_reg_dest_wdata        & {32{id_reg_src2_sel_1hot[32]}})                     |
                                     (wb_reg_dest_wdata        & {32{id_reg_src2_sel_1hot[33]}})                     ;
 
-// Timing: fast-path branch rs2 read - uses id_branch_rs2_fast_sel_i
-assign id_branch_rs2_sel_1hot     = {wb_branch_rs2_eq_dest, ex_branch_rs2_eq_dest, (32'h00000001 << id_branch_rs2_fast_sel_i)};
-assign id_branch_rs2_rdata_wo_fwd = (reg_x00_zero_read    & {32{id_branch_rs2_sel_1hot[ 0]}})   |
-                                    (reg_x01_ra_read      & {32{id_branch_rs2_sel_1hot[ 1]}})   |
-                                    (reg_x02_sp_read      & {32{id_branch_rs2_sel_1hot[ 2]}})   |
-                                    (reg_x03_gp_read      & {32{id_branch_rs2_sel_1hot[ 3]}})   |
-                                    (reg_x04_tp_read      & {32{id_branch_rs2_sel_1hot[ 4]}})   |
-                                    (reg_x05_t0_read      & {32{id_branch_rs2_sel_1hot[ 5]}})   |
-                                    (reg_x06_t1_read      & {32{id_branch_rs2_sel_1hot[ 6]}})   |
-                                    (reg_x07_t2_read      & {32{id_branch_rs2_sel_1hot[ 7]}})   |
-                                    (reg_x08_s0_read      & {32{id_branch_rs2_sel_1hot[ 8]}})   |
-                                    (reg_x09_s1_read      & {32{id_branch_rs2_sel_1hot[ 9]}})   |
-                                    (reg_x10_a0_read      & {32{id_branch_rs2_sel_1hot[10]}})   |
-                                    (reg_x11_a1_read      & {32{id_branch_rs2_sel_1hot[11]}})   |
-                                    (reg_x12_a2_read      & {32{id_branch_rs2_sel_1hot[12]}})   |
-                                    (reg_x13_a3_read      & {32{id_branch_rs2_sel_1hot[13]}})   |
-                                    (reg_x14_a4_read      & {32{id_branch_rs2_sel_1hot[14]}})   |
-                                    (reg_x15_a5_read      & {32{id_branch_rs2_sel_1hot[15]}})   |
-                                    (reg_x16_a6_read      & {32{id_branch_rs2_sel_1hot[16]}})   |
-                                    (reg_x17_a7_read      & {32{id_branch_rs2_sel_1hot[17]}})   |
-                                    (reg_x18_s2_read      & {32{id_branch_rs2_sel_1hot[18]}})   |
-                                    (reg_x19_s3_read      & {32{id_branch_rs2_sel_1hot[19]}})   |
-                                    (reg_x20_s4_read      & {32{id_branch_rs2_sel_1hot[20]}})   |
-                                    (reg_x21_s5_read      & {32{id_branch_rs2_sel_1hot[21]}})   |
-                                    (reg_x22_s6_read      & {32{id_branch_rs2_sel_1hot[22]}})   |
-                                    (reg_x23_s7_read      & {32{id_branch_rs2_sel_1hot[23]}})   |
-                                    (reg_x24_s8_read      & {32{id_branch_rs2_sel_1hot[24]}})   |
-                                    (reg_x25_s9_read      & {32{id_branch_rs2_sel_1hot[25]}})   |
-                                    (reg_x26_s10_read     & {32{id_branch_rs2_sel_1hot[26]}})   |
-                                    (reg_x27_s11_read     & {32{id_branch_rs2_sel_1hot[27]}})   |
-                                    (reg_x28_t3_read      & {32{id_branch_rs2_sel_1hot[28]}})   |
-                                    (reg_x29_t4_read      & {32{id_branch_rs2_sel_1hot[29]}})   |
-                                    (reg_x30_t5_read      & {32{id_branch_rs2_sel_1hot[30]}})   |
-                                    (reg_x31_t6_read      & {32{id_branch_rs2_sel_1hot[31]}})   ;
-
-assign id_branch_rs2_rdata_w_fwd_o = (id_branch_rs2_rdata_wo_fwd & {32{~(wb_branch_rs2_eq_dest | ex_branch_rs2_eq_dest)}}) |
-                                     (ex_reg_dest_wdata          & {32{id_branch_rs2_sel_1hot[32]}})                       |
-                                     (wb_reg_dest_wdata          & {32{id_branch_rs2_sel_1hot[33]}})                       ;
 
 
 //////======================================================================================================================//////
@@ -821,65 +724,18 @@ assign id_branch_rs2_rdata_w_fwd_o = (id_branch_rs2_rdata_wo_fwd & {32{~(wb_bran
 //////======================================================================================================================//////
 //////======================================================================================================================//////
 
-// Destination Register selector (EX phase).
-//
-// SELECT-FIELD CONTRACT - distinct from the decode-phase block above; the EX
-// overlay (ex_uop_src1_sel_i) is a DIFFERENT signal: it sets x2/sp (not x1),
-// only during the UOP push/pop load-store micro-ops (uop_load_store_en,
-// arv_uop_sequencer.v). Unlike the decode-phase mux this is NEVER 2-hot among
-// two real regs:
-//   - normal load/store/op: overlay = 0, base = the real rs1 -> 1-hot.
-//   - UOP push/pop ldst: overlay = x2/sp, and the base ex_reg_src1_sel_i is
-//     forced to x0 (ex_reg_src1_sel_o = {5{ex_ldst_busy}} & ..., arv_decode.v,
-//     and ex_ldst_busy = 0 for a UOP because the UOP LSU uses the separate
-//     ex_uop_ldst_control path, arv_load_store.v - decode's ex_ldst_control is
-//     not set). So the field is {x0, x2}: x0 is the hardwired-0 OR-identity, so
-//     the read is cleanly reg_x02_sp.
-// Invariant a future editor MUST preserve: if a UOP ldst ever drives a non-x0
-// base here while the x2/sp overlay is active, the read becomes a real 2-hot
-// (basereg | sp) corrupted address. Keep ex_ldst_busy gating the base to x0 for
-// UOP ldst, or make this field one-hot among real regs.
-// Forwarding tags are not merged at EX phase (no [33:32] here, unlike decode).
-assign ex_reg_src1_sel_1hot       = (32'h00000001 << ex_reg_src1_sel_i) | ex_uop_src1_sel_i;
+// EX-phase source 1 serves only the Zcmp push/pop micro-ops, whose base is always x2/sp
+// (ex_uop_src1_sel_i, arv_uop_sequencer.v): a decoded load/store carries its base value
+// in ex_operand1 (read with forwarding in ID).
+wire   [30:0] ex_uop_src1_sel_unused  = {ex_uop_src1_sel_i[31:3], ex_uop_src1_sel_i[1:0]};
 
 // Debug GPR reads (frozen hart) STEAL the src2 read port, and it
 // restores to the normal select on resume.
 assign ex_reg_src2_sel_1hot       = dm_gpr_ren_i ?  (32'h00000001 << dm_gpr_raddr_i   ) :
                                                    ((32'h00000001 << ex_reg_src2_sel_i) | ex_uop_src2_sel_i);
 
-// Source register 1
-assign ex_reg_src1_rdata_wo_fwd_o = (reg_x00_zero_read    & {32{ex_reg_src1_sel_1hot[ 0]}})  |
-                                    (reg_x01_ra_read      & {32{ex_reg_src1_sel_1hot[ 1]}})  |
-                                    (reg_x02_sp_read      & {32{ex_reg_src1_sel_1hot[ 2]}})  |
-                                    (reg_x03_gp_read      & {32{ex_reg_src1_sel_1hot[ 3]}})  |
-                                    (reg_x04_tp_read      & {32{ex_reg_src1_sel_1hot[ 4]}})  |
-                                    (reg_x05_t0_read      & {32{ex_reg_src1_sel_1hot[ 5]}})  |
-                                    (reg_x06_t1_read      & {32{ex_reg_src1_sel_1hot[ 6]}})  |
-                                    (reg_x07_t2_read      & {32{ex_reg_src1_sel_1hot[ 7]}})  |
-                                    (reg_x08_s0_read      & {32{ex_reg_src1_sel_1hot[ 8]}})  |
-                                    (reg_x09_s1_read      & {32{ex_reg_src1_sel_1hot[ 9]}})  |
-                                    (reg_x10_a0_read      & {32{ex_reg_src1_sel_1hot[10]}})  |
-                                    (reg_x11_a1_read      & {32{ex_reg_src1_sel_1hot[11]}})  |
-                                    (reg_x12_a2_read      & {32{ex_reg_src1_sel_1hot[12]}})  |
-                                    (reg_x13_a3_read      & {32{ex_reg_src1_sel_1hot[13]}})  |
-                                    (reg_x14_a4_read      & {32{ex_reg_src1_sel_1hot[14]}})  |
-                                    (reg_x15_a5_read      & {32{ex_reg_src1_sel_1hot[15]}})  |
-                                    (reg_x16_a6_read      & {32{ex_reg_src1_sel_1hot[16]}})  |
-                                    (reg_x17_a7_read      & {32{ex_reg_src1_sel_1hot[17]}})  |
-                                    (reg_x18_s2_read      & {32{ex_reg_src1_sel_1hot[18]}})  |
-                                    (reg_x19_s3_read      & {32{ex_reg_src1_sel_1hot[19]}})  |
-                                    (reg_x20_s4_read      & {32{ex_reg_src1_sel_1hot[20]}})  |
-                                    (reg_x21_s5_read      & {32{ex_reg_src1_sel_1hot[21]}})  |
-                                    (reg_x22_s6_read      & {32{ex_reg_src1_sel_1hot[22]}})  |
-                                    (reg_x23_s7_read      & {32{ex_reg_src1_sel_1hot[23]}})  |
-                                    (reg_x24_s8_read      & {32{ex_reg_src1_sel_1hot[24]}})  |
-                                    (reg_x25_s9_read      & {32{ex_reg_src1_sel_1hot[25]}})  |
-                                    (reg_x26_s10_read     & {32{ex_reg_src1_sel_1hot[26]}})  |
-                                    (reg_x27_s11_read     & {32{ex_reg_src1_sel_1hot[27]}})  |
-                                    (reg_x28_t3_read      & {32{ex_reg_src1_sel_1hot[28]}})  |
-                                    (reg_x29_t4_read      & {32{ex_reg_src1_sel_1hot[29]}})  |
-                                    (reg_x30_t5_read      & {32{ex_reg_src1_sel_1hot[30]}})  |
-                                    (reg_x31_t6_read      & {32{ex_reg_src1_sel_1hot[31]}})  ;
+// Source register 1 (Zcmp push/pop base)
+assign ex_reg_src1_rdata_wo_fwd_o = reg_x02_sp_read & {32{ex_uop_src1_sel_i[2]}};
 
 // Source register 2
 assign ex_reg_src2_rdata_wo_fwd_o = (reg_x00_zero_read    & {32{ex_reg_src2_sel_1hot[ 0]}})  |

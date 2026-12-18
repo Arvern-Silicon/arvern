@@ -72,6 +72,7 @@ initial
       if (M_EXTENSION == 1) begin                  exp_div = 32'd0; end   // Zmmul: no divider
 
       //---------------- fields, one at a time ----------------
+      chk("CACHE_IF_EN",         (cfg >> 28) & 32'h1,  CACHE_IF_EN != 0);
       chk("C_EXTENSION",         (cfg >> 24) & 32'h7,  C_EXTENSION);
       chk("B_EXTENSION",         (cfg >> 20) & 32'h7,  B_EXTENSION);
       chk("mul_type",            (cfg >> 18) & 32'h3,  exp_mul);
@@ -93,7 +94,7 @@ initial
       // [27] and [23] are the C / B growth bits, which sit ABOVE the field they
       // extend.
       $display("");
-      chk("rsvd[31:28]",(cfg >> 28) & 32'hF, 32'd0);
+      chk("rsvd[31:29]",(cfg >> 29) & 32'h7, 32'd0);
       chk("rsvd[27]",   (cfg >> 27) & 32'h1, 32'd0);
       chk("rsvd[23]",   (cfg >> 23) & 32'h1, 32'd0);
 

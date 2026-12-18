@@ -161,6 +161,7 @@ wire          [10:0] ccsr_bank;
 wire          [63:0] ccsr_reg_sel;
 wire          [31:0] ccsr_wdata;
 wire                 ccsr_wen;
+wire                 ccsr_ren;
 wire          [31:0] ccsr_rdata;
 
 
@@ -235,6 +236,26 @@ reg            [7:0] hpm_platform_events;   // Zihpm platform event inputs (0x0B
 // EXTERNAL DEBUG STATUS
 wire                 dbg_debug_mode;
 wire                 dbg_halted;
+wire                 cache_inst_discard;
+wire                 cache_inst_inval;
+wire                 wbuf_empty;
+wire                 clean_req;
+wire                 wfi_clean;                   // the core's cache_data_wfi_clean_o
+reg                  clean_ack;                   // bench responder (no real data cache)
+wire                 clean_ack_dut;               // the core's cache_data_clean_ack_i
+wire                 rc_clean_ack;                // ARV_TB_REAL_CACHE: the D-caches' ack
+wire                 rc_wbuf_empty;
+reg                  clean_ack_rand_en;           // test hook: random delay before cache_data_clean_ack_i rises
+integer              clean_ack_dly;
+integer              clean_cnt;                   // completed clean handshakes
+reg                  clean_req_q;
+reg                  clean_ack_q;
+reg                  clean_ack_q_dut;
+reg                  wbuf_empty_rand_en;          // test hook: hold cache_data_wbuf_empty_i low at random
+reg                  wbuf_empty_rnd;
+reg                  cache_inst_discard_q;
+reg                  inst_hready_q;
+integer              inst_inval_cnt;
 wire                 dbg_stoptime;
 
 // DEBUG MODULE INTERFACE (DMI) - APB4, testbench is the master
@@ -771,7 +792,8 @@ arvern #(.RV32E_EN             ( RV32E_EN                  ),
          .ZIHPM_NR             ( ZIHPM_NR                  ),
          .PMP_NR               ( PMP_NR                    ),
          .ASYNC_RST_EN         ( ASYNC_RST_EN              ),
-         .SINGLE_CYCLE_BRANCH  ( SINGLE_CYCLE_BRANCH       )) dut (
+         .SINGLE_CYCLE_BRANCH  ( SINGLE_CYCLE_BRANCH       ),
+         .CACHE_IF_EN          ( CACHE_IF_EN               )) dut (
 
 // AHB CLOCK & RESET
     .hclk_i                    ( dut_hclk                  ),
@@ -810,12 +832,21 @@ arvern #(.RV32E_EN             ( RV32E_EN                  ),
     .data_hwdata_o             ( data_hwdata               ),
     .data_hwrite_o             ( data_hwrite               ),
 
+// CACHE SIDEBAND
+    .cache_inst_discard_o      ( cache_inst_discard        ),
+    .cache_inst_inval_o        ( cache_inst_inval          ),
+    .cache_data_wbuf_empty_i   ( wbuf_empty                ),
+    .cache_data_clean_req_o    ( clean_req                 ),
+    .cache_data_clean_ack_i    ( clean_ack_dut             ),
+    .cache_data_wfi_clean_o    ( wfi_clean                 ),
+
 // INTERFACE TO CUSTOM CSR REGISTERS
     .ccsr_rdata_i              ( ccsr_rdata                ),
     .ccsr_bank_o               ( ccsr_bank                 ),
     .ccsr_reg_sel_o            ( ccsr_reg_sel              ),
     .ccsr_wdata_o              ( ccsr_wdata                ),
     .ccsr_wen_o                ( ccsr_wen                  ),
+    .ccsr_ren_o                ( ccsr_ren                  ),
 
 // INTERRUPT INPUTS
     .irq_m_software_i          ( irq_m_software_to_dut     ),
@@ -888,12 +919,123 @@ arv_custom_csr #(.NR_USR_RW(2), .NR_USR_RO(1),
     .ccsr_reg_sel_i            ( ccsr_reg_sel                                                ),
     .ccsr_wdata_i              ( ccsr_wdata                                                  ),
     .ccsr_wen_i                ( ccsr_wen                                                    ),
+    .ccsr_ren_i                ( ccsr_ren                                                    ),
     .ccsr_rdata_o              ( ccsr_rdata                                                  )
 );
 
 //--------------------------------------------------------------------
 // BUS SYSTEM
 //--------------------------------------------------------------------
+
+//
+// Cache sideband
+//------------------------------
+// cache_data_wbuf_empty_i: the data-side write buffer of the cache model is empty (a
+// flop-updated count), and a test may add random low cycles.
+initial begin
+    wbuf_empty_rand_en = 1'b0;
+    wbuf_empty_rnd     = 1'b0;
+    inst_inval_cnt     = 0;
+    clean_ack          = 1'b0;
+    clean_ack_rand_en  = 1'b0;
+    clean_ack_dly      = 0;
+    clean_cnt          = 0;
+    clean_req_q        = 1'b0;
+    clean_ack_q        = 1'b0;
+    clean_ack_q_dut    = 1'b0;
+    cache_inst_discard_q       = 1'b0;
+    inst_hready_q        = 1'b1;
+end
+always @(posedge dut_hclk)                          // draws only when enabled: the other random streams keep their sequence
+    wbuf_empty_rnd <= wbuf_empty_rand_en ? ($urandom_range(0, 2) != 0) : 1'b0;
+
+`ifdef ARV_TB_DCACHE
+assign wbuf_empty = (ahb_bus_system_inst.cache_timing_model_inst.backlog == 0) & ~wbuf_empty_rnd;
+`elsif ARV_TB_REAL_CACHE
+assign wbuf_empty = rc_wbuf_empty & ~wbuf_empty_rnd;
+`else
+assign wbuf_empty = ~wbuf_empty_rnd;
+`endif
+`ifdef ARV_TB_REAL_CACHE
+assign clean_ack_dut = rc_clean_ack;
+`else
+assign clean_ack_dut = clean_ack;
+`endif
+
+// cache_data_clean_req_o / cache_data_clean_ack_i: four-phase responder (the data
+// side holds no dirty line here), after a random delay when a test enables it. The
+// request may rise only with the ack low, and is held until the ack (a FENCE.I
+// flushed from ID may drop it early). Every FENCE.I redirect follows a completed
+// handshake of its own.
+always @(posedge dut_hclk or negedge hresetn) begin
+    if (!hresetn) begin
+        clean_ack     <= 1'b0;
+        clean_ack_dly <= 0;
+    end else if (!clean_req) begin
+        clean_ack     <= 1'b0;
+        clean_ack_dly <= clean_ack_rand_en ? $urandom_range(0, 12) : 0;
+    end else if (!clean_ack) begin
+        if (clean_ack_dly == 0) clean_ack <= 1'b1;
+        else                    clean_ack_dly <= clean_ack_dly - 1;
+    end
+end
+reg clean_open;                                     // a handshake completed for the FENCE.I in ID
+initial clean_open = 1'b0;
+always @(posedge dut_hclk) begin
+    if (!hresetn) begin
+        clean_open = 1'b0;
+    end else begin
+        if (clean_req && !clean_req_q && clean_ack_q_dut) begin
+            $display("ERROR: cache_data_clean_req_o rose with cache_data_clean_ack_i still high %t ns", $time);
+            error = error + 1;
+        end
+        if (clean_req && clean_ack_dut) begin clean_cnt = clean_cnt + 1; clean_open = 1'b1; end
+        if (dut.arv_decode_inst.id_slow_fence_i && dut.arv_decode_inst.CACHE_IF_EN) begin
+            if (!clean_open) begin
+                $display("ERROR: FENCE.I redirect without a completed clean handshake %t ns", $time);
+                error = error + 1;
+            end
+            clean_open = 1'b0;
+        end
+    end
+    clean_req_q <= clean_req;
+    clean_ack_q <= clean_ack;
+    clean_ack_q_dut <= clean_ack_dut;
+end
+
+// cache_data_wfi_clean_o contract (free-running clock: the hart's clock may be gated): high only
+// the cycle after one where the hart was in WFI with both buses idle (a registered level: it
+// falls one cycle after the wake), never without the sideband; cycles counted
+integer              wfi_clean_cyc;
+reg                  wfi_sleep_q;
+initial begin wfi_clean_cyc = 0; wfi_sleep_q = 1'b0; end
+always @(posedge free_clk) begin
+    if (hresetn && (wfi_clean === 1'b1)) begin
+        wfi_clean_cyc = wfi_clean_cyc + 1;
+        if (!CACHE_IF_EN || !wfi_sleep_q) begin
+            $display("ERROR: cache_data_wfi_clean_o high outside a WFI sleep with idle buses %t ns", $time);
+            error = error + 1;
+        end
+    end
+    wfi_sleep_q <= dut.id_wfi_active & (inst_htrans == 2'b00) & inst_hready & (data_htrans == 2'b00) & data_hready;
+end
+
+// cache_inst_discard_o contract: once 1 in an instruction data phase it stays 1 until
+// that phase ends (a word marked dropped is never revived).
+always @(posedge dut_hclk) begin
+    if (hresetn && cache_inst_discard_q && !inst_hready_q && !cache_inst_discard) begin
+        $display("ERROR: cache_inst_discard_o fell inside a wait-stated instruction data phase %t ns", $time);
+        error = error + 1;
+    end
+    if (hresetn && cache_inst_inval) inst_inval_cnt = inst_inval_cnt + 1;
+    // the refetch after FENCE.I waits for the cycle of the invalidate pulse
+    if (hresetn && cache_inst_inval && inst_htrans[1]) begin
+        $display("ERROR: instruction address phase in the cache_inst_inval_o cycle %t ns", $time);
+        error = error + 1;
+    end
+    cache_inst_discard_q <= cache_inst_discard;
+    inst_hready_q  <= inst_hready;
+end
 
 ahb_bus_system #(.ROM_SIZE        (ROM_SIZE                ),
                  .SRAM_X_SIZE     (SRAM_X_SIZE             ),
@@ -906,6 +1048,14 @@ ahb_bus_system #(.ROM_SIZE        (ROM_SIZE                ),
     .hresetn_i                 ( hresetn                   ),
     .hclk_en_o                 ( system_hclk_en            ),
 
+// CORE CACHE SIDEBAND
+    .cache_inst_discard_i      ( cache_inst_discard        ),
+    .cache_inst_inval_i        ( cache_inst_inval          ),
+    .porn_i                    ( porn                      ),
+    .cache_data_clean_req_i    ( clean_req                 ),
+    .cache_data_wfi_clean_i    ( wfi_clean                 ),
+    .cache_data_clean_ack_o    ( rc_clean_ack              ),
+    .cache_data_wbuf_empty_o   ( rc_wbuf_empty             ),
 
 // RANDOM WAIT STATES CONFIGURATION
     .s_rom_number_ws_i         ( s_rom_number_ws           ),
@@ -1074,7 +1224,8 @@ instruction_pc_checker #(
     .hresetn_i                (hresetn),
     .id_instruction_i         (dut.arv_decode_inst.id_instruction_i),
     .id_instruction_valid_i   (dut.arv_decode_inst.id_instruction_valid_i),
-    .id_instruction_request_i (dut.arv_decode_inst.id_instruction_request_o),
+    .id_instruction_request_i (dut.arv_decode_inst.id_instruction_request_o &   // the ID slot is a shadow (not issued)
+                               ~dut.arv_decode_inst.ex_uop_has_branch),          // in a UOP sequence's final-branch cycle
     .id_pc_i                  (dut.arv_decode_inst.id_pc_i),
     .report_trigger_i         (checker_report_en),
     .checker_enable_i         (checker_enable)
@@ -1273,6 +1424,26 @@ initial // Normal end of test
          checker_report_en = 1;
          #1;
          checker_report_en = 0;
+
+`ifdef ARV_TB_ICACHE
+ `define ARV_TB_CACHE_REPORT
+`endif
+`ifdef ARV_TB_DCACHE
+ `define ARV_TB_CACHE_REPORT
+`endif
+`ifdef ARV_TB_CACHE_REPORT
+         $display("CACHE MODEL: I %0d accesses %0d misses | D %0d reads %0d misses, %0d writes, %0d write-buffer stall cycles",
+                  ahb_bus_system_inst.cache_timing_model_inst.n_i_acc,  ahb_bus_system_inst.cache_timing_model_inst.n_i_miss,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_d_rd,   ahb_bus_system_inst.cache_timing_model_inst.n_d_miss,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_d_wr,   ahb_bus_system_inst.cache_timing_model_inst.n_wb_stall_cyc);
+         $display("CACHE MODEL: %0d discarded I-side allocations undone, %0d FENCE.I invalidations", ahb_bus_system_inst.cache_timing_model_inst.n_i_undo,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_i_inval);
+         $display("CACHE MODEL: prefetch %0d issued %0d used %0d evicted unused %0d aborted %0d demand-hit in flight | port wait I %0d D %0d cycles",
+                  ahb_bus_system_inst.cache_timing_model_inst.n_pf_issue,  ahb_bus_system_inst.cache_timing_model_inst.n_pf_used,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_pf_unused, ahb_bus_system_inst.cache_timing_model_inst.n_pf_abort,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_pf_inflight_hit,
+                  ahb_bus_system_inst.cache_timing_model_inst.n_port_wait_i, ahb_bus_system_inst.cache_timing_model_inst.n_port_wait_d);
+`endif
 
 `ifndef NOTRACE
          // Flush pending trace entries and close trace file

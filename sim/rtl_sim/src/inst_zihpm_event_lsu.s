@@ -12,19 +12,16 @@
 # Description: ZIHPM EVENT LSU
 #   Verifies the LSU-stall HPM event counter (event selector 0x02).
 #
-#   Uses a load-use address hazard to create guaranteed LSU stalls:
-#   lw t0, 0x60(s1)    — loads s1 value (0x80000000) into t0
-#   lw t1, 0x00(t0)    — RS1=t0, which is the destination of the previous
-#   load, causing a 1-cycle hazard stall in EX stage
+#   An LSU stall is a load/store held in EX by a data-bus wait state. The
+#   bench gives the executable SRAM at least one fixed wait state, so each of
+#   the back-to-back independent loads below is held in EX behind the data
+#   phase of the one before it (a load-use base dependency waits in ID
+#   instead: it is not an LSU stall).
 #
-#   Scratchpad[0x60] is pre-initialized to 0x80000000 (= s1) so that t0
-#   holds a valid SRAM address for the second load.
-#
-#   4 hazard pairs are executed, guaranteeing >= 4 LSU stall events.
-#   With SRAM wait states the count will be higher.
+#   8 loads are executed, guaranteeing >= 4 LSU stall events.
 #
 #   Scratchpad layout (base 0x80000000):
-#   0x00: p1_lsu_count — counter3 after 4 hazard pairs (expect >= 4)
+#   0x00: p1_lsu_count — counter3 after 8 loads (expect >= 4)
 #   0x60: pre-initialized to 0x80000000 (= s1 value, valid SRAM address)
 #----------------------------------------------------------------------------
 
@@ -76,26 +73,24 @@ main:
     .align 2                         # ensure load pairs are 4-byte aligned so lw instructions are not split across AHB words
 
     #=================================================================
-    # 4 load-use hazard pairs
-    # Each pair: lw t0, 0x60(s1) followed immediately by lw t1, 0x00(t0)
-    # RS1 of 2nd load == destination of 1st load => 1 hazard stall per pair
+    # 8 back-to-back independent loads (each waits on the SRAM wait state)
     #=================================================================
 
     # Pair 1
     lw   t0, 0x60(s1)                # t0 = 0x80000000
-    lw   t1, 0x00(t0)                # RS1=t0 (just loaded) — HAZARD STALL
+    lw   t1, 0x04(s1)                # independent: its address phase meets the previous data-phase wait state
 
     # Pair 2
     lw   t0, 0x60(s1)                # t0 = 0x80000000
-    lw   t1, 0x00(t0)                # RS1=t0 (just loaded) — HAZARD STALL
+    lw   t1, 0x04(s1)                # independent: its address phase meets the previous data-phase wait state
 
     # Pair 3
     lw   t0, 0x60(s1)                # t0 = 0x80000000
-    lw   t1, 0x00(t0)                # RS1=t0 (just loaded) — HAZARD STALL
+    lw   t1, 0x04(s1)                # independent: its address phase meets the previous data-phase wait state
 
     # Pair 4
     lw   t0, 0x60(s1)                # t0 = 0x80000000
-    lw   t1, 0x00(t0)                # RS1=t0 (just loaded) — HAZARD STALL
+    lw   t1, 0x04(s1)                # independent: its address phase meets the previous data-phase wait state
 
     #=================================================================
     # Inhibit counter and read result

@@ -38,6 +38,7 @@ module  arv_csr_top (
     output wire    [63:0] ccsr_reg_sel_o,
     output wire    [31:0] ccsr_wdata_o,
     output wire           ccsr_wen_o,
+    output wire           ccsr_ren_o,
 
 // INTERFACE TO INSTRUCTION FETCH AND INST DECODER
     input  wire           id_opcode_mret_i,
@@ -83,7 +84,6 @@ module  arv_csr_top (
 // PIPELINE READY SIGNALS (FOR DRAIN DETECTION)
     input  wire           ex_alu_ready_i,
     input  wire           ex_ldst_ready_i,
-    input  wire           ex_ldst_unresolved_i,        // EX load/store whose fault status is not yet known (pass-through to arv_csr_traps)
     input  wire           ex_pmp_refetch_i,            // PMP CSR write in EX: prefetched parcels are discarded (pass-through to arv_csr_traps)
     input  wire           ex_uop_has_branch_i,
     input  wire           ex_uop_ready_i,
@@ -209,6 +209,7 @@ parameter          [23:0] RTL_VERSION         = 24'h000000;   // {major, minor, 
 parameter           [2:0] C_EXT_LEVEL         =  3'd0;        // C_EXTENSION level 0-4 (marv_cfg)
 parameter           [2:0] B_EXT_LEVEL         =  3'd0;        // B_EXTENSION level 0-4 (marv_cfg)
 parameter           [4:0] PMP_NR              =  5'd0;        // Writable PMP entries: 0, 4, 8 or 16
+parameter                 CACHE_IF_EN         =  1'b0;        // Cache sideband present (marv_cfg[28])
 
 
 //////======================================================================================================================//////
@@ -349,7 +350,7 @@ wire                      debug_stopcount;
 
 // DM abstract general-CSR injection: while dm_acsr_active_i the hart is frozen and the
 // decoder's CSR inputs are idle, so we drive a synthesised CSR op onto the EX datapath.
-wire  [3:0] dm_acsr_synth_control  = dm_acsr_wen_i    ? 4'b0001               : 4'b1010;
+wire  [3:0] dm_acsr_synth_control  = dm_acsr_wen_i    ? 4'b0101               : 4'b1010;
 wire  [3:0] ex_csr_control_i       = dm_acsr_active_i ? dm_acsr_synth_control : ex_dec_csr_control_i;
 wire [31:0] ex_csr_rs1_operand_i   = dm_acsr_active_i ? dm_acsr_wdata_i       : ex_dec_csr_rs1_operand_i;
 wire [11:0] ex_csr_reg_addr_i      = dm_acsr_active_i ? dm_acsr_addr_i        : ex_dec_csr_reg_addr_i;
@@ -474,7 +475,9 @@ wire       bank_counterh_raw       = (ex_csr_reg_addr_i[11:6]==6'b110010) & is_a
 wire [2:0] ctr_en                  = mcounteren     & (scounteren[2:0]  | {3{privilege_mode == 2'b01}});
 wire [7:0] hpm_ctr_en              = mcounteren_hpm & (scounteren[10:3] | {8{privilege_mode == 2'b01}});
 
-assign     zicntr_access_denied    = (privilege_mode != 2'b11) & ~dm_acsr_active_i & ZICNTR_EN   & ((bank_counter_raw  & ((register_select[0] & ~ctr_en[0]) |   // cycle
+// Without Zicntr the CY/TM/IR enable bits are hardwired 0 (mcounteren below), so
+// a lower-privilege access traps whenever the counter window exists (ZIHPM_NR > 0).
+assign     zicntr_access_denied    = (privilege_mode != 2'b11) & ~dm_acsr_active_i &               ((bank_counter_raw  & ((register_select[0] & ~ctr_en[0]) |   // cycle
                                                                                                       (register_select[1] & ~ctr_en[1]) |   // time
                                                                                                       (register_select[2] & ~ctr_en[2]))) | // instret
                                                                                 (bank_counterh_raw & ((register_select[0] & ~ctr_en[0]) |   // cycleh
@@ -685,6 +688,7 @@ arv_csr_ids #(.ARST_EN            (ARST_EN            ),
               .C_EXT_LEVEL        (C_EXT_LEVEL        ),
               .B_EXT_LEVEL        (B_EXT_LEVEL        ),
               .PMP_NR_FIELD       (PMP_NR_FIELD       ),
+              .CACHE_IF_EN        (CACHE_IF_EN        ),
               .DM_TRIGGER_NR      (DM_TRIGGER_NR      )) arv_csr_ids_inst (
 
     .hartid_i                           ( hartid_i                           ),
@@ -823,7 +827,6 @@ arv_csr_traps #(.ARST_EN     (ARST_EN   ),
 // PIPELINE READY SIGNALS (FOR DRAIN DETECTION)
     .ex_alu_ready_i                     ( ex_alu_ready_i                     ),
     .ex_ldst_ready_i                    ( ex_ldst_ready_i                    ),
-    .ex_ldst_unresolved_i               ( ex_ldst_unresolved_i               ),
     .ex_pmp_refetch_i                   ( ex_pmp_refetch_i                   ),
     .ex_csr_ready_i                     ( ex_csr_ready_o                     ),
     .ex_uop_has_branch_i                ( ex_uop_has_branch_i                ),
@@ -945,7 +948,6 @@ generate
             .inst_retired_i          ( inst_retired_i       ),
             .minstret_undo_i         ( minstret_undo        ),
             .stopcount_freeze_i      ( debug_stopcount      ),
-            .dm_acsr_active_i        ( dm_acsr_active_i     ),
             .time_req_o              ( time_req_o           ),
             .time_gnt_i              ( time_gnt_i           ),
             .time_val_i              ( time_val_i           ),
@@ -958,7 +960,7 @@ generate
 
         assign      time_req_o           =  1'b0;
         assign      counters_csr_ready   =  1'b1;
-        assign      mcounteren           =  3'b111;  // all counters accessible when Zicntr absent
+        assign      mcounteren           =  3'b000;  // absent counters: enable bits read-only 0 (Priv 3.1.11)
         assign      counters_value_read  = 32'h0;
 
         wire        bank_mcycle_unused   = bank_mcycle;
@@ -1120,12 +1122,12 @@ assign     trig_break_issue_kill_o  = trigger_exec_match & ~trigger_exec_action;
 //////======================================================================================================================//////
 //////======================================================================================================================//////
 //////                                                                                                                      //////
-//////                                        ARVERN SPECIFIC CONFIGURATION CSR (0x7C0)                                     //////
+//////                                        ARVERN SPECIFIC CONFIGURATION CSR (0x7FF)                                     //////
 //////                                                                                                                      //////
 //////======================================================================================================================//////
 //////======================================================================================================================//////
 //
-// Built-in Machine-mode RW register at 0x7C0, always present regardless of CCSR_EN.
+// Built-in Machine-mode RW register at 0x7FF, always present regardless of CCSR_EN.
 // Controls IRQ kill behavior for multi-cycle operations.
 //
 
@@ -1301,6 +1303,8 @@ generate
         // Assign other control signals
         assign      ccsr_reg_sel_o     = {64{is_active & (|ccsr_bank_o)}} & ccsr_reg_sel_masked;
         assign      ccsr_wen_o         =     is_active   & ~disable_write & (|ccsr_bank_o);
+        // A CSRRW/CSRRWI with rd=x0 does not read the CSR (Zicsr): no read side effect
+        assign      ccsr_ren_o         =   (|ccsr_reg_sel_o) & ~disable_read;
 
         // Use ccsr_rdata_i (not ex_csr_reg_dest_wdata_o) as the old-value source for CSRRS/CSRRC:
         // when a custom CSR is selected, ex_csr_reg_dest_wdata_o == ccsr_rdata_i anyway (all other
@@ -1327,6 +1331,7 @@ generate
         assign      ccsr_reg_sel_o     = 64'h0000000000000000;
         assign      ccsr_wdata_o       = 32'h00000000;
         assign      ccsr_wen_o         = 1'b0;
+        assign      ccsr_ren_o         = 1'b0;
 
     end
 endgenerate
@@ -1374,9 +1379,6 @@ generate
     if (ZICNTR_EN == 1'b0 && ZIHPM_NR == 0) begin : gen_counter_bank_unused
         wire       bank_counter_raw_unused  = bank_counter_raw;
         wire       bank_counterh_raw_unused = bank_counterh_raw;
-    end
-    if (ZICNTR_EN == 1'b0) begin : gen_ctr_en_unused
-        wire [2:0] ctr_en_unused            = ctr_en;
     end
     if (ZIHPM_NR == 0) begin : gen_hpm_ctr_en_unused
         wire [7:0] hpm_ctr_en_unused        = hpm_ctr_en;

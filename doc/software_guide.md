@@ -5,14 +5,13 @@
   <br clear="all">
 </h1>
 
-This guide is for firmware authors, OS bring-up engineers, and anyone writing
-bare-metal code targeting the aRVern core. It covers boot, ABI, the linker
-layout used by the tests, CSR-access conventions, and the firmware-side
-caveats called out in [`spec_compliance_notes.md`](spec_compliance_notes.md).
+For firmware and OS bring-up on the aRVern core: toolchain and ABI, boot, linker layout,
+CSR access, traps, counters, PMP, and the firmware-visible consequences of the choices
+recorded in [`spec_compliance_notes.md`](spec_compliance_notes.md).
 
-Ready-made C code for the rules described here — CSR access, build discovery and a
-trap / interrupt layer — ships in [`sw/`](../sw/README.md), and the interrupt-related
-IPs have their own drivers; §14 shows how they fit together.
+C code that implements these rules (CSR access, build discovery, a trap / interrupt layer)
+is in [`sw/`](../sw/README.md); the interrupt-related IPs have their own drivers. §14 shows
+how to combine them.
 
 For the full ISA / CSR reference, see
 [`arvern_instructions.md`](arvern_instructions.md).
@@ -47,15 +46,14 @@ For traps and IRQs in depth, see
 | Item | Value |
 |---|---|
 | Triple | `riscv-none-elf` (xPack) |
-| Default optimisation | `-O2` (`toolchain.build_config.OPTIMIZATION` in `run_config.json`; per-test `"optimization"` overrides) |
+| Default optimisation | `-O2` (set in `run_config.json`: `simulation_guide.md` §7.2) |
 | `MARCH_STD` (std mode, full B, default RTL config) | `rv32im_zbb_zba_zbs_zbc_zicsr_zifencei` |
 | `MARCH_COMP` (compressed mode, `INST_MODE=COMP_MODE`) | `rv32imc_zbb_zba_zbs_zbc_zcb_zcmp_zcmt_zicsr_zifencei` |
 | `MABI` | `ilp32` (or `ilp32e` when `RV32E_EN == 1`) |
 
-The `-march` and `-mabi` strings are generated from `run_config.json` into
-`sim/rtl_sim/run/march_config.sh` on every test build. `source` it from your
-own Makefile to inherit the same flags (see `src-c/hello_world/Makefile` for
-the `INST_MODE` selection):
+Every test build writes the `-march` and `-mabi` strings to
+`sim/rtl_sim/run/march_config.sh`. Source it from your own Makefile to use the same flags
+(`src-c/hello_world/Makefile` shows the `INST_MODE` selection):
 
 ```bash
 source sim/rtl_sim/run/march_config.sh
@@ -64,19 +62,14 @@ echo $MARCH_STD $MABI    # rv32im_zbb_zba_zbs_zbc_zicsr_zifencei ilp32
 
 ### Alternative toolchains
 
-| Profile | Prefix | Notes |
-|---|---|---|
-| `xpacks` (default) | `riscv-none-elf-` | — |
-| `gcc` | `riscv64-unknown-elf-` | `riscv-gnu-toolchain` build; `zcmt` is stripped from both `-march` strings, so `cm.jt`/`cm.jalt` are never emitted |
-| `clang` | `riscv32-unknown-elf-` (LLVM with GCC newlib sysroot) | — |
-
-Switch by editing the `"toolchain.active"` key in `run_config.json`. See
-[`simulation_guide.md` §1.5](simulation_guide.md#15-alternative-toolchains).
+The `gcc` and `clang` toolchain profiles are described in
+[`simulation_guide.md` §1.5](simulation_guide.md#15-alternative-toolchains). With the `gcc`
+profile (`riscv-gnu-toolchain`), `zcmp` and `zcmt` are removed from both `-march` strings,
+so no `cm.*` instruction is emitted.
 
 ### ABI
 
-aRVern uses the **standard RISC-V ELF psABI** (RV32 ilp32 / ilp32e). No
-aRVern-specific calling-convention deviations.
+aRVern uses the **standard RISC-V ELF psABI** (RV32 ilp32 / ilp32e), without deviation.
 
 | Register | ABI name | Role | Saved by |
 |---|---|---|---|
@@ -103,19 +96,16 @@ aRVern-specific calling-convention deviations.
 
 On reset:
 
-1. `hresetn_i` asserts → all flops reset.
+1. `hresetn_i` is asserted: every flop resets.
 2. On the first clock edge after `hresetn_i` deasserts the PC takes
    `reset_vector_i[31:2]`; bits `[1:0]` are ignored, so the reset PC is
-   word-aligned. A synchronous-reset build needs a running clock for this
-   sample.
+   word-aligned.
 3. The fetch unit issues the first instruction fetch on the instruction AHB
    bus at that address. Privilege is M-mode (`2'b11`).
-4. The decode pipeline starts dispatching once `inst_hready_i` returns valid
-   data.
+4. Execution starts when the instruction bus returns the first word.
 
-**There is no internal boot ROM** — aRVern only provides the program counter.
-The boot ROM (if any) is part of the SoC and must respond on the instruction
-AHB bus at `reset_vector_i`. Firmware can read its own reset vector back from
+**The core has no boot ROM.** The SoC must provide executable memory on the instruction
+bus at `reset_vector_i`. Firmware can read its own reset vector back from
 the `reset_vector` CSR (0xFFE, §7).
 
 ### Test-SoC reset vector
@@ -127,33 +117,30 @@ The bundled testbench (`bench/verilog/tb_arvern.v`) ties `reset_vector_i =
 
 ## 3. Memory Map (testbench SoC)
 
-The testbench SoC (used by `./run`, `./run_all`, `./run_benchmark`) has this map
-(`bench/verilog/ahb_decoder.v`, `tb_arvern.v`):
+The testbench SoC has this map (`bench/verilog/ahb_decoder.v`):
 
 | Region | Range | Size | Notes |
 |---|---|---|---|
-| ROM (`.text`, `.rodata`, `.data` load image) | `0x2000_0000`–`0x2000_FFFF` | 64 KiB | The only preloaded memory: `$readmemh("pmem.mem")`, produced by `ihex2mem.py` from `pmem.ihex` |
+| ROM (`.text`, `.rodata`, `.data` load image) | `0x2000_0000`–`0x2000_FFFF` | 64 KiB | The only preloaded memory |
 | SRAM_X (executable) | `0x8000_0000`–`0x8000_FFFF` | 64 KiB | `.data` / `.bss` / stack |
 | SRAM_NX (non-executable) | `0x8100_0000`–`0x8100_FFFF` | 64 KiB | Not contiguous with SRAM_X |
-| SRAM_LO_X (executable) | `0x0000_0000`–`0x0000_0FFF` | 4 KiB | Off by default; enabled for PMP TOR-from-0 tests |
+| SRAM_LO_X (executable) | `0x0000_0000`–`0x0000_0FFF` | 4 KiB | Present only with `ARV_TB_SRAM_LO_X_EN`, which the arch-test flow defines (PMP TOR-from-0 tests); unmapped in the directed tests |
 | ACLINT (mtime / msip / sswi) | `0x0200_0000`–`0x0200_FFFF` | 64 KiB | |
 | PLIC | `0x0C00_0000`–`0x0C3F_FFFF` | 4 MiB | |
 | `ahb_periph_example` #0 / #1 / #2 | `0x1004_0000`, `0x1004_1000`, `0x1004_2000` | 128 B each | Used by some trap tests |
 
-Only the ROM is preloaded; every SRAM is zero at time 0, which is why `.data`
-must be copied from its ROM load address at startup (§4).
+Every SRAM is zero at time 0: startup code must copy `.data` from its ROM load address (§4).
 
-The testbench SoC's memory map is **not** the aRVern core's contract — aRVern is a
-processor, not an SoC. An integrator can place the ROM and RAM wherever the
-SoC fabric routes them, as long as `reset_vector_i` points at executable
-memory and `sp` is set to a writable region before any C code runs.
+This map belongs to the testbench, **not** to the core. An SoC may place ROM and RAM
+anywhere, provided `reset_vector_i` points at executable memory and `sp` is set to writable
+memory before any C code runs.
 
 ---
 
 ## 4. Linker Script
 
 The per-program scripts under `sim/rtl_sim/src-c/<test>/link.ld` are the ones
-to copy for C code. `hello_world/link.ld`:
+to copy for C code. `hello_world/link.ld`, comments and the `/DISCARD/` section left out:
 
 ```
 ENTRY(_start)
@@ -188,8 +175,7 @@ SECTIONS
 }
 ```
 
-For a real SoC, replace the `MEMORY` origins with whatever the fabric routes to
-your boot ROM and RAM. The three trailing symbols feed the `.data` copy in the
+For your SoC, set the `MEMORY` origins and lengths to those of your boot ROM and RAM. The three trailing symbols feed the `.data` copy in the
 startup code; add `__bssstart` / `__bssend` for the `.bss` clear.
 
 `hello_world/startup.S` is a three-instruction stub (§5). The benchmark
@@ -218,16 +204,15 @@ _start:
 stack_top:
 ```
 
-> This stub is **not trap-safe**: it neither arms `mnstatus.NMIE` nor clears
-> `mstatush.MDT`, so the first trap of any kind — including an `ecall` or a
-> misaligned load — puts the hart into the critical-error state (`lockup_o`).
-> It is adequate only for code that never traps.
+> This stub is **not trap-safe**: it neither sets `mnstatus.NMIE` nor clears
+> `mstatush.MDT`, so the first trap, even an `ecall`, puts the hart into the
+> critical-error state (`lockup_o`). Use it only for code that never traps.
 
-The vectors reset to a jump table just after the reset entry — `marv_nmvec` at
-`reset_vector + 4`, `mtvec` at `+8`, `stvec` at `+12` (`SU_MODE_EN = 1`) — so an
-image that opens with one 32-bit jump per slot is trap-safe from its first
-instruction without writing a vector CSR. The table must keep 4-byte slots when
-the image is built with the C extension, where a bare `j` would shrink to `c.j`:
+The three vectors reset to consecutive words after the reset entry: `marv_nmvec` at
+`reset_vector + 4`, `mtvec` at `+8`, `stvec` at `+12` (`SU_MODE_EN = 1`). An image that
+starts with one 32-bit jump per word therefore has valid vectors from its first
+instruction, without writing a vector CSR. With the C extension, force 4-byte jumps: a
+bare `j` would assemble to `c.j`:
 
 ```asm
 .section .init
@@ -242,6 +227,14 @@ the image is built with the C extension, where a bare `j` would shrink to `c.j`:
 _start:
 ```
 
+Terminology: an **RNMI** (Smrnmi resumable NMI) is delivered through `marv_nmvec`
+with its own CSR bank (0x740–0x744) and returns with `mnret`. An **unexpected
+trap** is a trap into M-mode taken while `mstatush.MDT = 1`, or while the hart
+runs in M-mode with `mnstatus.NMIE = 0`. It is **diverted** to the RNMI handler
+if NMIE = 1, and otherwise enters the **critical-error state**: execution
+stops and `lockup_o` asserts until reset. The full rules are in
+[`traps_and_interrupts.md` §10](traps_and_interrupts.md#10-double-traps-and-the-critical-error-state).
+
 A boot sequence that leaves the hart able to take traps does the following, in
 this order:
 
@@ -249,19 +242,11 @@ this order:
 |---|---|---|
 | 1 | `sp`, `gp` | Stack and `.sdata` relaxation |
 | 2 | Clear `.bss`, copy `.data` | SRAM is uninitialised at reset |
-| 3 | Write `mtvec`, `marv_nmvec` (0x7FD), `mnscratch` (0x740) | Trap vector, RNMI/double-trap vector, private RNMI stack. Optional if the image opens with the default jump table (below) |
-| 4 | `csrsi 0x744, 8` — `mnstatus.NMIE = 1` | **Required on every build.** NMIE resets to 0, masks *all* interrupts, and while the hart runs in M-mode with NMIE = 0 every trap is an unexpected trap with no escape route (critical-error state). Must precede step 6 |
-| 5 | `SU_MODE_EN = 1` only: decide `menvcfgh.DTE` | Resets to 1 (S-mode double-trap protection on). Clear it for spec-literal horizontal delegation, or leave it and clear `sstatus.SDT` in the S-mode handler prologue |
+| 3 | Write `mtvec`, `marv_nmvec` (0x7FD), `mnscratch` (0x740) | Trap vector, RNMI/double-trap vector, private RNMI stack. Optional for the two vectors if the image starts with the jump table above |
+| 4 | `csrsi 0x744, 8` — `mnstatus.NMIE = 1` | **Required on every build.** NMIE resets to 0; while it is 0, all interrupts are masked and every trap taken in M-mode leads to the critical-error state. Must precede step 6 |
+| 5 | `SU_MODE_EN = 1` only: decide `menvcfgh.DTE` | Resets to 1 (S-mode double-trap protection on). Clear it for spec-literal horizontal delegation, or leave it and clear `sstatus.SDT` in the S-mode handler prologue. With DTE = 1, a trap into S taken while `sstatus.SDT` is still set (the handler has not cleared it yet) is redirected to M as a double trap: `mcause` = 16, `mtval2` = the original cause |
 | 6 | `csrw mstatush, x0` — `MDT = 0` | MDT resets to 1; while set, a trap into M is an unexpected double trap and `mstatus.MIE` cannot be set. Step 4 must already be done |
 | 7 | Enable interrupts (`mie`, `mstatus.MIE`) | Last — a write of `MIE = 1` is dropped while MDT = 1 |
-
-Terminology: an **RNMI** (Smrnmi resumable NMI) is delivered through `marv_nmvec`
-with its own CSR bank (0x740–0x744) and returns with `mnret`. An **unexpected
-trap** is a trap into M-mode taken while `mstatush.MDT = 1`, or while the hart
-runs in M-mode with `mnstatus.NMIE = 0`. It is **diverted** to the RNMI handler
-if NMIE = 1, and otherwise enters the **critical-error state**: execution
-ceases and `lockup_o` asserts until reset. Full rules in
-[`traps_and_interrupts.md` §10](traps_and_interrupts.md#10-double-traps-and-the-critical-error-state).
 
 ```asm
 .section .init
@@ -317,9 +302,9 @@ _start:
 Replace `_stack_top`, `_rnmi_stack_top`, `__bss_start`, `__bss_end`, `__global_pointer$` with
 symbols your linker script defines.
 
-`SU_MODE_EN = 0` builds (the `arvern.v` default): `mcounteren`, `menvcfg`,
-`menvcfgh`, `medeleg` and `mideleg` do not exist and raise illegal-instruction —
-skip every write to them. `marv_cfg[2]` (§7) says which build you are on.
+With `SU_MODE_EN = 0` (the `arvern.v` default), `mcounteren`, `menvcfg`, `menvcfgh`,
+`medeleg` and `mideleg` raise illegal-instruction: do not access them. `marv_cfg[2]` (§7)
+reports `SU_MODE_EN`.
 
 ---
 
@@ -337,19 +322,18 @@ csrsi csr, imm         # Set bits immediate
 csrci csr, imm         # Clear bits immediate
 ```
 
-`csrr` is `csrrs rd, csr, x0`. The write forms have `rd = x0`; the read
-side-effect is suppressed for `csrrw`/`csrrwi` with `rd = x0`.
+`csrr` is `csrrs rd, csr, x0`. The write forms have `rd = x0`; `csrrw`/`csrrwi`
+with `rd = x0` do not read the CSR, so they trigger no read side effect.
 
 ### CSR-access trap rules
 
 | Trap | Trigger |
 |---|---|
-| Illegal-instruction (cause 2) | CSR address outside every implemented window; write to a read-only CSR; access from insufficient privilege; a CSR a build parameter removes (S-mode bank, `mcounteren`/`menvcfg*`/`medeleg`/`mideleg` at `SU_MODE_EN = 0`; `pmpcfg*`/`pmpaddr*`/`mseccfg` at `PMP_NR = 0`; counters at `ZICNTR_EN = 0`) |
-| RAZ/WI silently | An unimplemented address *inside* an implemented window — see the [bank-level decode entry](spec_compliance_notes.md#non-existent-csrs-in-known-banks-read-as-0-razwi-do-not-trap). |
+| Illegal-instruction (cause 2) | CSR address outside every implemented window; write to a read-only CSR; access from insufficient privilege; a CSR a build parameter removes (S-mode bank, `mcounteren`/`menvcfg*`/`medeleg`/`mideleg` at `SU_MODE_EN = 0`; `pmpcfg*`/`pmpaddr*`/`mseccfg` at `PMP_NR = 0`; counters at `ZICNTR_EN = 0` with `ZIHPM_NR = 0`) |
+| No trap: reads 0, writes ignored | An unimplemented address *inside* an implemented window — see the [bank-level decode entry](spec_compliance_notes.md#non-existent-csrs-in-known-banks-read-as-0-razwi-do-not-trap). |
 
-Practical impact: don't rely on illegal-instruction trapping to detect a
-mistyped CSR address inside e.g. the 0x300 bank — you'll get a silent RAZ/WI
-instead. The decode-bank set is documented in `arv_csr_top.v:any_bank_known`.
+In practice, a mistyped CSR address inside an implemented window (the 0x300 bank, for
+example) does not trap.
 
 ### FENCE and memory-mapped registers
 
@@ -359,10 +343,8 @@ data-bus access has completed; `fence rw,rw`, `FENCE.TSO` and `PAUSE` do not
 drain. The drain makes a store to a memory-mapped register visible to a
 subsequent read of a CSR that aliases it — `sw` to ACLINT MTIME followed by
 `csrr time`, for instance. RVWMO does not require that (a CSR read is not a
-memory operation, and no fence encoding orders one on any implementation), so
-portable firmware reads the location back through MMIO instead; the idiom is
-supported here because it is natural, and it is opt-in: a fence that does not
-name I/O does not pay for it. Encodings: [`arvern_instructions.md`](arvern_instructions.md).
+memory operation), so portable firmware reads the location back through MMIO instead. A
+fence that names no I/O bit does not wait. Encodings: [`arvern_instructions.md`](arvern_instructions.md).
 
 ---
 
@@ -370,24 +352,23 @@ name I/O does not pay for it. Encodings: [`arvern_instructions.md`](arvern_instr
 
 ### Identifying the core
 
-Read `marchid` first: aRVern reports `0x36` (54); `mvendorid` is `0x08FB`.
-On another core, 0xFFF is a custom read-only CSR that will normally raise
-illegal-instruction, so `marv_cfg` is meaningful only after `marchid` has
-identified aRVern. `mimpid` (0xF13) answers the other question — **which RTL
-revision** — as `{major, minor, patch}`, one byte each (`[7:0]` reserved 0).
+Read `marchid` first: aRVern reports `0x36` (54), with `mvendorid` = `0x08FB`.
+`marv_cfg` (0xFFF) is meaningful only after that check: on another core the address is a
+different custom CSR, or raises illegal-instruction. `mimpid` (0xF13) gives the **RTL
+version** as `{major, minor, patch}`, one byte each (`[7:0]` reserved 0).
 
 ### `marv_cfg` (0xFFF)
 
-`marv_cfg` reports what was synthesized, at finer granularity than `misa` can
+`marv_cfg` reports what was synthesised, at finer granularity than `misa` can
 express — extension *levels* rather than presence bits, counter and trigger
 counts, and the multiplier/divider choice. Reading it once at boot avoids
-probing CSRs and catching traps. Field layout: `C_EXTENSION` level `[26:24]`,
+probing CSRs and catching traps. Field layout: `CACHE_IF_EN` `[28]`, `C_EXTENSION` level `[26:24]`,
 `B_EXTENSION` level `[22:20]`, `mul_type` `[19:18]`, `div_type` `[17:16]`,
 `ZIHPM_NR` `[15:12]`, `DM_TRIGGER_NR` `[11:8]`, `PMP_NR` `[7:6]`
 (0 = none, 1 = 4, 2 = 8, 3 = 16), `SINGLE_CYCLE_BRANCH` `[5]`, `ASYNC_RST_EN`
 `[4]`, `ZICNTR_EN` `[3]`, `SU_MODE_EN` `[2]`, `DEBUG_EN` `[1]`, `CCSR_EN`
 `[0]`. The full table is in
-[`arvern_instructions.md`](arvern_instructions.md#machine-information-registers).
+[`arvern_instructions.md`](arvern_instructions.md#arvern-specific-built-in-csrs).
 
 ```asm
     csrr t0, 0xFFF             # marv_cfg
@@ -400,15 +381,13 @@ probing CSRs and catching traps. Field layout: `C_EXTENSION` level `[26:24]`,
 Reserved bits read zero but may become fields, so mask the field you want
 rather than comparing whole words.
 
-`misa` follows the spec's all-or-nothing definitions: `misa.B` means the
-ratified B extension (Zba + Zbb + Zbs, Unpriv ch. 29) and `misa.M` the full M
-extension (Zmmul is its subset, §12.3), so a Zbb-only or Zmmul build reads
-B = 0 / M = 0. Firmware discovers the exact level from `marv_cfg`
-(`B_EXT_LEVEL` `[22:20]`, `mul_type` `[19:18]`, `div_type` `[17:16]`).
+`misa.B` and `misa.M` are set only for the complete extensions: B = Zba + Zbb + Zbs
+(Unpriv ch. 29), M = multiply and divide (Zmmul is a subset, Unpriv §12.3). A Zbb-only or
+Zmmul build reads B = 0 / M = 0; the exact level is in `marv_cfg`.
 
 ### aRVern custom CSRs
 
-All are present regardless of `CCSR_EN`; the rest of 0x7C0–0x7FF is RAZ/WI.
+All are present whatever `CCSR_EN` is. With `CCSR_EN = 0` the rest of 0x7C0–0x7FF reads 0 and ignores writes.
 
 | CSR | Addr | Access | Reset | Notes |
 |---|---|---|---|---|
@@ -427,15 +406,17 @@ All are present regardless of `CCSR_EN`; the rest of 0x7C0–0x7FF is RAZ/WI.
 Vectored mode (`mtvec[0] = 1`) puts **interrupts** at `mtvec_base + 4 × cause`;
 exceptions and double traps always take the direct entry. Direct mode
 (`mtvec[0] = 0`) sends everything to a single entry. The support library's
-`arvern_trap.S` / `arvern_irq.c` (§14) implement such an entry with C dispatch; the
-skeleton below shows what one has to do. A direct-mode handler:
+`arvern_trap.S` / `arvern_irq.c` (§14) implement such an entry with C dispatch and keep
+`mstatush.MDT` set in handlers (no nesting). The skeleton below is the alternative: a
+re-entrant handler that clears MDT once the trap state is saved. A direct-mode handler:
 
 ```asm
 .balign 4
 .globl _trap_handler
 _trap_handler:
-    # Save caller-saved + arg registers (RV32E: omit a6-a7 and t3-t6)
-    addi sp, sp, -64
+    # Save caller-saved + arg registers (RV32E: omit a6-a7 and t3-t6),
+    # plus mepc and mstatus: a nested trap overwrites them once MDT is cleared
+    addi sp, sp, -72
     sw   ra,  60(sp)
     sw   t0,  56(sp)
     sw   t1,  52(sp)
@@ -457,25 +438,37 @@ _trap_handler:
     csrr a0, mcause            # a0 = mcause
     csrr a1, mepc              # a1 = faulting / next PC
     csrr a2, mtval             # a2 = faulting address (0 for illegal-instr/ECALL/EBREAK/IRQ)
+    csrr t0, mstatus
+    sw   a1,  64(sp)           # mepc
+    sw   t0,  68(sp)           # mstatus (MPP, MPIE)
 
     # Smdbltrp: hardware set mstatush.MDT on entry. Until it is cleared, ANY
     # further trap here is an unexpected double trap. Clear it once mepc/mcause
-    # /mtval are safely in registers or on the stack -- not before.
+    # /mtval/mstatus are safely in registers or on the stack -- not before.
     csrw 0x310, x0             # mstatush = 0 -> MDT = 0, handler is re-entrant
 
-    call c_trap_handler        # C dispatch
+    call c_trap_handler        # C dispatch; returns the PC to resume at in a0
+                               # (mepc for an interrupt, the next instruction
+                               # to skip a handled exception)
+
+    # Not re-entrant again until mret: a trap while mepc/mstatus are being
+    # restored would lose them
+    li   t0, 0x400
+    csrs 0x310, t0             # mstatush.MDT = 1
+    csrw mepc, a0
+    lw   t0,  68(sp)
+    csrw mstatus, t0
 
     # Restore
     lw   ra,  60(sp)
     lw   t0,  56(sp)
     # ... (rest)
-    addi sp, sp, 64
+    addi sp, sp, 72
 
-    mret
+    mret                       # also clears MDT
 ```
 
-A practical handler splits on `mcause[31]` (interrupt), then fans out by
-`mcause[4:0]`:
+A handler tests `mcause[31]` (interrupt), then dispatches on `mcause[4:0]`:
 
 | `mcause` | Event | aRVern specifics |
 |---:|---|---|
@@ -486,8 +479,8 @@ A practical handler splits on `mcause[31]` (interrupt), then fans out by
 | 4 / 6 | Load / store address misaligned | |
 | 5 / 7 | Load / store access fault | **PMP denial only** (`PMP_NR > 0`); a data-bus error is never reported here (§9) |
 | 8 / 9 / 11 | `ecall` from U / S / M | |
-| 16 | Double trap (Ssdbltrp) | `mtval2` holds the original cause code; `SU_MODE_EN = 1` |
 | 12–15 | Page faults | Never raised — no MMU |
+| 16 | Double trap (Ssdbltrp) | `mtval2` holds the original cause code; `SU_MODE_EN = 1` |
 | Interrupts 1 / 3 / 5 / 7 / 9 / 11 | SSI / MSI / STI / MTI / SEI / MEI | |
 | Interrupts 16–31 | Platform IRQs (`irq_platform_i`) | |
 
@@ -497,8 +490,8 @@ A practical handler splits on `mcause[31]` (interrupt), then fans out by
 
 - `MEIP` / `MTIP` / `MSIP` are level bits driven by the pins.
 - `mip.SSIP` is set by a one-cycle pulse on `irq_s_software_i` (ACLINT SSWI)
-  and stays set until software clears it through `mip` or (when delegated)
-  `sip` — an IPI handler must clear it; there is no hardware de-assert.
+  and stays set until software clears it through `mip` or, when delegated, `sip`: an IPI
+  handler must clear it.
 - `mip[31:16]` platform IRQs are sticky: set by `irq_platform_i`, cleared only
   by a write to `mip` (or `sip` when delegated).
 - `STIP` and the `SEIP` software bit are writable through `mip` only;
@@ -509,27 +502,26 @@ and [§4](traps_and_interrupts.md#4-platform-interrupts-mip3116).
 
 ### RNMI handler
 
-Its address lives in `marv_nmvec` (0x7FD, reset `reset_vector + 4`, §7). Two
-things make this more than "the same structure, ending in `MNRET`".
+Its address is in `marv_nmvec` (0x7FD, reset value `reset_vector + 4`, §7). It has the
+structure of the trap handler and ends in `MNRET`, with three differences.
 
-**The vector is shared.** Both a real RNMI *and* an Smdbltrp double-trap divert
-land here. `mncause[31]` is the only discriminator:
+**The vector is shared.** An RNMI and a diverted double trap (Smdbltrp) both enter here;
+only `mncause[31]` tells them apart:
 
 | `mncause` | Meaning |
 |---|---|
 | `0x8000_0002` | external RNMI pin |
 | `0x8000_0003` | data-bus error — `marv_epc`/`marv_eaddr`/`marv_estat` describe it |
-| `0x0000_00xx` | **double trap**; low bits are the cause that precipitated it |
+| `0x0000_00xx` | **double trap**; bits [4:0] are the cause of the diverted trap |
 
 **Nothing may trap inside the handler.** RNMI entry clears `mnstatus.NMIE`,
-and while the hart runs in M-mode with NMIE = 0 any trap is an unexpected trap
-with no RNMI to divert to: the critical-error state. Until `mnret`, the C code
-must not `ecall`/`ebreak`, touch unmapped or PMP-denied memory, or execute
-anything that can fault. `mstatus.MPRV` is also ignored while NMIE = 0.
+and a trap taken in M-mode with NMIE = 0 leads to the critical-error state (§5). Until
+`mnret`, the handler must not execute `ecall` or `ebreak`, access unmapped or PMP-denied
+memory, or do anything else that can fault. `mstatus.MPRV` is also ignored while NMIE = 0.
 
 **`MNRET` does not always clear MDT.** It clears it only when returning *below*
-M. A divert sets `MNPP = M`, so returning from one leaves MDT set and the next
-trap doubles straight back here. Clear it explicitly.
+M. A diverted double trap sets `MNPP = M`, so returning from it leaves MDT set and the next
+trap is diverted here again. Clear MDT explicitly.
 
 ```asm
 .balign 4
@@ -539,9 +531,25 @@ _rnmi_handler:
     # private save area pointer that boot code installed.
     csrrw sp, 0x740, sp        # swap in the RNMI stack, stash the interrupted sp
 
-    addi sp, sp, -16
-    sw   t0, 12(sp)
-    sw   t1,  8(sp)
+    # Save every caller-saved register: the calls below clobber them
+    # (RV32E: omit a6-a7 and t3-t6)
+    addi sp, sp, -64
+    sw   ra,  60(sp)
+    sw   t0,  56(sp)
+    sw   t1,  52(sp)
+    sw   t2,  48(sp)
+    sw   a0,  44(sp)
+    sw   a1,  40(sp)
+    sw   a2,  36(sp)
+    sw   a3,  32(sp)
+    sw   a4,  28(sp)
+    sw   a5,  24(sp)
+    sw   a6,  20(sp)
+    sw   a7,  16(sp)
+    sw   t3,  12(sp)
+    sw   t4,   8(sp)
+    sw   t5,   4(sp)
+    sw   t6,   0(sp)
 
     csrr t0, 0x742             # mncause
     bgez t0, rnmi_double_trap  # bit 31 clear -> Smdbltrp divert, not an RNMI
@@ -558,7 +566,7 @@ rnmi_pin:
 
 rnmi_double_trap:
     # mtval and mtval2 are NOT provided on a divert -- the precipitating cause
-    # is in mncause[7:0] and mnepc holds the faulting PC. Recovery is
+    # is in mncause[4:0] and mnepc holds the faulting PC. Recovery is
     # policy: panic, or repair and resume.
     call c_double_trap_handler
 
@@ -566,15 +574,26 @@ rnmi_exit:
     # REQUIRED before returning into M-mode, or the next trap re-enters here.
     csrw 0x310, x0             # mstatush = 0 -> MDT = 0
 
-    lw   t1,  8(sp)
-    lw   t0, 12(sp)
-    addi sp, sp, 16
+    lw   ra,  60(sp)
+    lw   t0,  56(sp)
+    lw   t1,  52(sp)
+    lw   t2,  48(sp)
+    lw   a0,  44(sp)
+    lw   a1,  40(sp)
+    lw   a2,  36(sp)
+    lw   a3,  32(sp)
+    lw   a4,  28(sp)
+    lw   a5,  24(sp)
+    lw   a6,  20(sp)
+    lw   a7,  16(sp)
+    lw   t3,  12(sp)
+    lw   t4,   8(sp)
+    lw   t5,   4(sp)
+    lw   t6,   0(sp)
+    addi sp, sp, 64
     csrrw sp, 0x740, sp        # restore the interrupted sp
     mnret                      # .word 0x70200073 if the assembler lacks Smrnmi
 ```
-
-> `mnret` needs a toolchain that knows Smrnmi; otherwise emit
-> `.word 0x70200073`.
 
 See [`integration_guide.md` §6](integration_guide.md#6-nmi-interface-smrnmi)
 for the pin contract.
@@ -584,29 +603,27 @@ for the pin contract.
 ## 9. Data-Bus Errors (RNMI)
 
 A **data**-bus error (an AHB error response on a load or store) is delivered as a
-resumable NMI with `mncause = 0x8000_0003` — **not** as `mcause = 5/7`. Causes 5
-and 7 are raised only by the PMP checkers (`PMP_NR > 0`, §12): a cause-5/7 trap
-always means a PMP denial, never a bus error. Instruction-bus errors are
-unaffected and remain a synchronous `mcause = 1`.
+resumable NMI with `mncause = 0x8000_0003`, **not** as `mcause = 5/7`: causes 5 and 7
+always mean a PMP denial (`PMP_NR > 0`, §12). An instruction-bus error is a synchronous
+`mcause = 1`.
 
-Three CSRs carry the evidence, all latched on the faulting access's own
-address phase so they cannot disagree with each other:
+Three CSRs describe the faulting access; they are captured together, so they are always
+consistent:
 
 | CSR | Address | Meaning |
 |---|---|---|
-| `marv_epc`   | 0xFFC | PC of the access that faulted — **what** faulted |
+| `marv_epc`   | 0xFFC | PC of the instruction whose access faulted |
 | `marv_eaddr` | 0xFFD | the address that faulted |
 | `marv_estat` | 0x7FE | `{uop_sourced[4], restartable[3], overrun[2], store[1], valid[0]}` |
 
-`marv_estat.valid` and `.overrun` are **W1C** — write `0x5` to clear before the next
-access. Capture is **first-fault-wins**: a second error while `valid` is set sets
-`overrun` and leaves the first fault's evidence intact.
+`marv_estat.valid` and `.overrun` are **write-1-to-clear**: write `0x5` before returning.
+The **first** fault is kept: a second error while `valid` is set only sets `overrun`.
 
 ### `mnepc` is a resume point; replay is opt-in
 
-`mnepc` points **past** the faulting access, so a plain `MNRET` always makes forward
-progress. That is deliberate: retrying by default would loop, because a hard bus
-error faults again. A handler that wants to retry must ask for it:
+`mnepc` points **past** the faulting access, so a plain `MNRET` makes forward progress;
+a retry by default would loop on a permanent bus error. A handler that wants to retry
+writes `mnepc` itself:
 
 ```asm
     csrr  t0, 0x7FE            # marv_estat
@@ -620,27 +637,26 @@ no_replay:
     mnret
 ```
 
-**When the NMI interrupted a trap handler, resume it — do not replay.** An interrupt
-that was about to kill a `cm.push`/`cm.pop` when the sequence's own access took the
-bus error is still taken as a kill: its `mepc` names the `cm.*` instruction, and the
-resumable NMI then arrives inside that interrupt handler with `restartable = 1`.
-Resuming (`MNRET` to `mnepc`) is the correct action there — the macro-op replays when
-the interrupt handler returns. Replaying from `marv_epc` would re-execute it inside
-the interrupt handler's context. So only replay when `mnepc` is in the interrupted
-program, not in a trap handler.
+**When the NMI interrupted a trap handler, resume it; do not replay.** An interrupt can
+abort a `cm.push`/`cm.pop`: its `mepc` then names the `cm.*` instruction, which executes
+again after the handler. If an access of that same instruction takes a bus error at that
+moment, the interrupt is still taken, and the NMI arrives inside the interrupt handler
+with `restartable = 1`. Resume there (`MNRET` to `mnepc`): the instruction replays when
+the interrupt handler returns, whereas a replay from `marv_epc` would execute it in the
+handler's context. Replay only when `mnepc` is in the interrupted program, not in a trap
+handler.
 
 ### `restartable` is exact — and one case is never restartable
 
-`marv_estat.restartable` reports whether the sequence that **issued** the faulting
-access still owns the pipeline. A `cm.push` whose last posted store faults *after*
-the macro-op retired reads `0`: replaying it would decrement `sp` a second time.
+`marv_estat.restartable` is 1 only while the instruction that **issued** the faulting
+access has not completed. A `cm.push` whose last store faults *after* the instruction
+completed reads `0`: replaying it would decrement `sp` a second time.
 
 **Zcmt table reads always read `restartable = 0`.** Re-executing a `cm.jt` re-reads
-the same table entry and takes the same hard error. For this one class `mnepc` names
-the `cm.jt` **itself** rather than a resume point — the jump target was never read, so
-there is no correct place to continue, and falling through would silently execute past
-a jump. **A plain `MNRET` therefore loops, by design.** On a JT-sourced bus error the
-handler must not simply return: panic, or redirect `mnepc` explicitly.
+the same table entry and takes the same hard error. In this case `mnepc` is the
+address of the `cm.jt` **itself**: the jump target was never read, so there is no correct
+place to continue. **A plain `MNRET` therefore loops.** After a bus error on a Zcmt table
+read, the handler must stop, or write `mnepc` itself.
 
 ---
 
@@ -651,21 +667,18 @@ handler must not simply return: panic, or redirect `mnepc` explicitly.
 wfi
 ```
 
-WFI behaves as a clean pipeline drain + stall — it is **not** a trap (`mcause`
-is not updated). On wake:
+WFI drains the pipeline and stalls; it is **not** a trap (`mcause` is not updated).
 
-- `mepc` (if an IRQ takes the trap) is set to `WFI_PC + 4`, so `MRET` resumes
-  past the WFI.
-- `hclk_en_o` is deasserted while sleeping. If the SoC gates the core clock
-  from it, every core flop freezes, `mcycle` included. Set `marv_ctl[3]`
-  (`wfi_clkgate_dis`, §7) to keep `hclk_en_o` asserted during WFI — for debug,
-  or when the SoC has no clock gate; `mcycle` then keeps counting.
+- If an interrupt is taken on wake, `mepc` is the address after the `wfi`, so `MRET`
+  resumes past it.
+- While the hart sleeps, `hclk_en_o` is low. If the SoC gates the core clock with it,
+  `mcycle` stops. Set `marv_ctl[3]` (`wfi_clkgate_dis`, §7) to keep the clock, and
+  `mcycle`, running.
 
-**Wake set**: any *individually* enabled source — `(mip & mie) != 0` — or a
-pending NMI (pin or data-bus error, with `mnstatus.NMIE = 1`) wakes the core,
-even with `mstatus.MIE = 0`; a debug halt request wakes it too. If no enabled
-source can ever fire, WFI stalls forever, so configure `mie` and the external
-sources before entering it.
+**Wake-up**: any pending source enabled in `mie` (`(mip & mie) != 0`, even with
+`mstatus.MIE = 0`), a pending NMI (pin or data-bus error, with `mnstatus.NMIE = 1`) or a
+debug halt request. With no source enabled, WFI never returns: set `mie` and the devices
+first.
 
 **Privilege**: U-mode WFI raises illegal-instruction regardless of `mstatus.TW`
 (the bounded time limit is 0); S-mode WFI sleeps unless `TW = 1`. An RTOS idle
@@ -694,10 +707,8 @@ interface and are the only CSR reads that can stall.
 ### U-mode access (read-only shadows)
 
 U-mode access to `cycle` / `time` / `instret` (and the HPM shadows) requires
-the corresponding bit set in **both `mcounteren` and `scounteren`** — M-mode
-and S-mode each independently gate U-mode visibility, and a U-mode read traps
-illegal-instruction unless both allow it. S-mode's own counter access is gated
-by `mcounteren` alone.
+the corresponding bit in **both `mcounteren` and `scounteren`**; otherwise the read raises
+illegal-instruction. S-mode access is gated by `mcounteren` alone.
 
 ```asm
 # M-mode: enable user-mode cycle + instret reads
@@ -736,7 +747,7 @@ Counters above `ZIHPM_NR` read 0 and ignore writes, without trapping.
 
 ### 64-bit read pattern
 
-For a glitch-free 64-bit value despite the 32-bit high/low split:
+To read a consistent 64-bit value from the two 32-bit halves:
 
 ```asm
 1:  csrr  t0, cycleh
@@ -747,28 +758,52 @@ For a glitch-free 64-bit value despite the 32-bit high/low split:
 
 ### Accepted deviations
 
-- `mcycle` **freezes during WFI sleep** when the SoC gates the clock (single
-  clock domain).
-- `minstret` does not count an instruction that takes a synchronous exception
-  (Unpriv Zicntr). The one deviation is asynchronous: an instruction whose
-  data access later returns a bus error (RNMI, §9) remains counted — it did
-  retire.
+- `mcycle` **stops during WFI sleep** when the SoC gates the clock (§10).
+- `minstret` counts an instruction whose data access later returns a bus error (RNMI,
+  §9): it had completed. An instruction that takes a synchronous exception is not
+  counted, as Unpriv Zicntr requires.
 
-Both documented in `spec_compliance_notes.md`.
+Both are in [`spec_compliance_notes.md`](spec_compliance_notes.md).
 
 ---
 
 ## 12. Physical Memory Protection (PMP / Smepmp)
 
-Present when `PMP_NR != 0`. With `PMP_NR = 0` the CSRs are **absent**, not RAZ/WI: an access
-raises illegal-instruction, so probe with a trap handler installed or read `marv_cfg[7:6]`
-first (`0`=none, `1`=4, `2`=8, `3`=16).
+Present when `PMP_NR != 0`. With `PMP_NR = 0` the PMP CSRs raise illegal-instruction: read
+`marv_cfg[7:6]` first (`0` = none, `1` = 4, `2` = 8, `3` = 16), or probe with a trap
+handler installed.
+
+### How PMP works
+
+<details>
+<summary>New to PMP? What it protects</summary>
+
+Physical Memory Protection lets machine-mode firmware decide which addresses less
+privileged code may read, write or execute. Each *entry* describes one address range
+and its permissions; every load, store and instruction fetch is checked against the
+entries, a load or store before it reaches the bus and an instruction before it executes. A typical use: the firmware gives a user-mode task
+its own code (read and execute) and data (read and write) and nothing else, so a bug
+or an attack in the task cannot touch the firmware, its stack or the peripherals.
+
+</details>
+
+An entry is a `pmpaddr` register (the address, shifted right by 2) and a byte of a
+`pmpcfg` register (the permissions `R`, `W`, `X`, the lock `L`, and the address-matching
+mode `A`). The mode `A` says how `pmpaddr` describes the range: `NA4` is a single 4-byte granule,
+`NAPOT` a naturally aligned power of two of at least 8 bytes with its size in the trailing
+ones of `pmpaddr`, and `TOR` the range from the previous entry's `pmpaddr` up to this
+one's (any range of whole granules). The calculator below encodes a region and checks
+accesses against the rules of this section.
+
+![Animation of the PMP calculator: a region is encoded into pmpaddr and pmpcfg values, then accesses are checked against an example policy, showing the lowest-numbered match, locking and the no-match rule](anim/pmp_calc.gif "interactive:pmp-calc")
+
+*On the [documentation website](https://arvern-silicon.com/docs/core/software_guide/) this calculator is interactive: enter any region and
+any access.*
 
 ### Discovering the usable entry count
 
-Sixteen entries always exist architecturally; entries at or above `PMP_NR` are read-only
-zero. Priv 2.3.3 says to discover the count by WARL probing — write a non-zero `A` and read
-back:
+The sixteen entries always exist; those at or above `PMP_NR` are read-only zero. To find
+the count, write a non-zero `A` and read it back (Priv 2.3.3):
 
 ```asm
     li   t0, 0x18              # A = NAPOT
@@ -779,8 +814,7 @@ back:
 
 ### Writing a rule
 
-`pmpaddr` holds `address[33:2]`, so shift the byte address right by 2. NAPOT encodes the
-size in the trailing ones:
+Shift the byte address right by 2; for NAPOT, the trailing ones then give the size:
 
 ```asm
     # 16-byte NAPOT region at 0x80000400, read-only, locked
@@ -795,33 +829,33 @@ size in the trailing ones:
 With `A = NAPOT`: no trailing ones = 8 bytes, one = 16, two = 32, and so on.
 For a 4-byte region use `A = NA4` (selectable because `G = 0`).
 
-For **TOR**, entry `g` spans `[pmpaddr[g-1], pmpaddr[g])` — the lower bound comes from the
-*neighbouring* register, regardless of that neighbour's own `A` field, so an `A=OFF` entry
-is a perfectly good way to supply a bound.
+For **TOR**, entry `g` spans `[pmpaddr[g-1], pmpaddr[g])` — the lower bound is the
+*previous* entry's `pmpaddr`, whatever that entry's `A` field: an `A=OFF` entry can supply
+a bound.
 
-A write to any `pmpcfg*` / `pmpaddr*` / `mseccfg` is self-synchronising: it
-triggers a FENCE.I-style refetch, so the next instruction is already checked
-against the new rules. No `fence.i` is needed, and `sfence.vma` raises
-illegal-instruction on every build.
+A write to any `pmpcfg*` / `pmpaddr*` / `mseccfg` takes effect at once: the next
+instruction is fetched again and checked against the new rules. No `fence.i` is needed
+(and `sfence.vma` raises illegal-instruction on every build).
 
 ### Rules that matter in practice
 
-- **Lowest-numbered match wins**, and it wins outright — a later entry cannot widen what an
+- **Lowest-numbered match wins**: a later entry cannot widen what an
   earlier one denied. Put specific rules first and catch-alls last.
-- **An unlocked rule does not bind M-mode.** `pmpcfg.L` is what makes a rule apply to
-  machine mode as well; without it, M-mode ignores the entry entirely.
+- **An unlocked rule does not bind M-mode.** `pmpcfg.L` makes a rule apply to
+  machine mode as well; without it, M-mode ignores the entry.
 - **Locking is one-way.** Once `L` is set, that entry's `pmpcfg` *and* `pmpaddr` are
   read-only until reset, unless `mseccfg.RLB` is set. A locked TOR entry also freezes the
   `pmpaddr` below it, since that register is its lower bound.
 - **No match is not the same as no rules.** If any entry is implemented, an S/U access that
   matches nothing is **denied**. Machine mode is allowed unless `mseccfg.MMWP`. Firmware
-  that installs PMP and then drops to U-mode without a covering rule will fault on its very
-  first instruction.
+  that installs a rule and then drops to U-mode with no rule covering the U-mode code faults
+  on the first instruction.
 
 ### Smepmp (`mseccfg`, 0x747)
 
-Three one-way bits: `MML` (bit 0) and `MMWP` (bit 1) are sticky-set, and `RLB` (bit 2)
-becomes stuck-clear once any rule is locked. Only a reset clears them.
+Three bits: `MML` (bit 0) and `MMWP` (bit 1) can be set but not cleared, and `RLB` (bit 2)
+can no longer be set once it is 0 and a rule is locked. Only a reset clears `MML` and
+`MMWP`.
 
 - **`MMWP`** makes machine mode an allowlist: an M-mode access matching no rule faults.
 - **`MML`** replaces the permission meaning of `L`/`R`/`W`/`X` with the truth table of Priv
@@ -835,15 +869,14 @@ becomes stuck-clear once any rule is locked. Only a reset clears them.
 ### Handling the faults
 
 A denial raises cause **5** (load), **7** (store) or **1** (instruction fetch), with `mtval`
-holding the faulting address. All three are delegatable via `medeleg`, so an S-mode kernel
+holding the faulting address. All three can be delegated through `medeleg`, so an S-mode kernel
 can program PMP for its U-mode tasks and handle the faults itself.
 
-Cause 1 has one wrinkle worth knowing: for a 32-bit instruction whose two halves fall in
-different regions, `mepc` holds the instruction's address while `mtval` holds the half that
-could not be fetched — they deliberately differ.
+For a 32-bit instruction whose two halves fall in different regions, `mepc` holds the
+instruction's address and `mtval` the address of the half that could not be fetched.
 
-Note that a load or store denied by PMP produces **no bus transfer at all**, so a denied
-store cannot partially land. A denied *fetch* is issued on the bus but never executed; see
+A load or store denied by PMP produces **no bus transfer**, so a denied store writes
+nothing. A denied *fetch* is issued on the bus but never executed; see
 [`integration_guide.md` §4.6](integration_guide.md#46-platform-contract-pmp-and-the-instruction-bus-pmp_nr--0)
 for what that requires of the platform.
 
@@ -853,15 +886,10 @@ for what that requires of the platform.
 
 When `RV32E_EN == 1`:
 
-- Only registers x0–x15 exist physically.
-- Use the `ilp32e` ABI: `-march=rv32e* -mabi=ilp32e`.
-- a6–a7, s2–s11, t3–t6 are absent; the calling convention is restricted to
-  x0–x15.
-- **Do not** write to x16–x31 — they read 0 / writes are dropped (no trap).
-  Conforming RV32E programs never name these registers.
-- The decoder is RV32I/RV32E **bit-identical** — the narrowing lives in the
-  register file. See
-  [`spec_compliance_notes.md`](spec_compliance_notes.md#rv32e-reserved-registers-x16x31-read-0--writes-dropped-no-trap-rv32e_en1).
+- Only x0–x15 exist: a6–a7, s2–s11 and t3–t6 are absent.
+- Use `-march=rv32e… -mabi=ilp32e`.
+- An instruction that names x16–x31 does not trap: the register reads 0 and writes are
+  dropped ([`spec_compliance_notes.md`](spec_compliance_notes.md#rv32e-reserved-registers-x16x31-read-0--writes-dropped-no-trap-rv32e_en1)).
 
 **Building an RV32E test in the regression:**
 
@@ -869,31 +897,30 @@ When `RV32E_EN == 1`:
 ./run inst_rv32e_basic -e_mode
 ```
 
-`-e_mode` pins `RV32E_EN = 1` for that invocation (`run_config.json` on disk is
-untouched); the generated `arv_parameterization.v` / `march_config.sh` then
-carry `rv32e…` / `ilp32e`. See `simulation_guide.md` for the full flow.
+`-e_mode` builds the RTL with `RV32E_EN = 1` and the test with `rv32e…` / `ilp32e` for
+that run ([`simulation_guide.md` §4.2](simulation_guide.md#42-flags)).
 
 ---
 
 ## 14. C Support Library and IP Drivers
 
-Bare-metal firmware does not have to start from the skeletons above. Two layers of C
-code ship with the core and the IPs:
+Firmware does not have to start from the skeletons above: the core and the IPs come with
+C code.
 
 | Layer | Where | What it does |
 |---|---|---|
-| Core support library | [`arvern/sw/`](../sw/README.md) | CSR access and the aRVern CSR map (`arvern_csr.h`), build discovery from `marchid`, `misa` and `marv_cfg` (`arvern_cpu.h`), and the trap / interrupt layer (`arvern_irq.h`): one trap entry and one RNMI entry with per-cause C handlers, the Smdbltrp boot sequence (§2, [`traps_and_interrupts.md`](traps_and_interrupts.md)), default handlers for unhandled traps and data-bus errors (§9) |
+| Core support library | [`arvern/sw/`](../sw/README.md) | CSR access and the aRVern CSR map (`arvern_csr.h`), build discovery from `marchid`, `misa` and `marv_cfg` (`arvern_cpu.h`), and the trap / interrupt layer (`arvern_irq.h`): one trap entry and one RNMI entry with per-cause C handlers, the Smdbltrp boot sequence (§5, [`traps_and_interrupts.md`](traps_and_interrupts.md)), default handlers for unhandled traps and data-bus errors (§9) |
 | IP drivers | `arvern-ips/<ip>/sw/` for [`ahb_aclint`](https://github.com/Arvern-Silicon/arvern-ips/tree/main/ahb_aclint/sw), [`ahb_plic`](https://github.com/Arvern-Silicon/arvern-ips/tree/main/ahb_plic/sw) and [`ahb_periph_example`](https://github.com/Arvern-Silicon/arvern-ips/tree/main/ahb_periph_example/sw) | Register map (`<ip>_regs.h`) and a driver for that IP: timer, software interrupts and delays; PLIC priorities, enables, claim / complete; the example peripheral's registers and delegation |
 
-The application owns the third piece, its **board support**: the base addresses, the
+The application supplies the rest, its **board support**: the base addresses, the
 IP parameters a driver cannot read from the hardware, and which interrupt line goes
 where (`irq_platform_i[n]`, PLIC source numbers).
 
-The layers are independent: an IP driver only touches its IP's registers and never
-includes the core library, and the core library knows no IP. All of it is C11, needs
-no `malloc` and no libc beyond the freestanding headers, and builds for RV32E. With
-`-ffunction-sections -fdata-sections -Wl,--gc-sections` an application pays only for
-what it calls.
+The two are independent: an IP driver accesses only its IP's registers, and the core
+library knows no IP. All of it is C11, needs no `malloc` and no libc beyond the
+freestanding headers, and builds for RV32E. With
+`-ffunction-sections -fdata-sections -Wl,--gc-sections` an application links only what it
+calls.
 
 ### Building
 
@@ -973,21 +1000,21 @@ int main(void)
 
 A device wired straight to `irq_platform_i[n]` instead of the PLIC is attached as cause
 `IRQ_PLATFORM(n)`. Its pending bit is latched: the handler clears the request in the
-device first, then calls `arv_irq_clear_pending(cause)` ([`traps_and_interrupts.md`](traps_and_interrupts.md)
-on platform interrupts).
+device first, then calls `arv_irq_clear_pending(cause)` (see the platform-interrupt section of
+[`traps_and_interrupts.md`](traps_and_interrupts.md)).
 
-Handlers run with interrupts masked; the library does not nest. A data-bus error is
-resumed by the default RNMI handler, which records `marv_epc` / `marv_eaddr`
-(`arv_trap_last`); an application that replays or reports such errors attaches its own
-with `arv_nmi_attach()` (§9). The per-directory READMEs list every function and its
-behaviour.
+Handlers run with interrupts masked; the library does not nest. The default RNMI handler
+resumes after a data-bus error; an application that replays or reports such errors
+attaches its own with `arv_nmi_attach()` (§9). The library's behaviour is described in
+[`sw/README.md`](../sw/README.md), each driver's in its IP's `sw/` README; the headers list
+every function.
 
 ---
 
 ## See Also
 
 - [`integration_guide.md`](integration_guide.md) — pinout, reset / boot, AHB contract
-- [`traps_and_interrupts.md`](traps_and_interrupts.md) — full trap + IRQ details
+- [`traps_and_interrupts.md`](traps_and_interrupts.md) — traps and interrupts in full
 - [`arvern_instructions.md`](arvern_instructions.md) — ISA + CSR reference
 - [`spec_compliance_notes.md`](spec_compliance_notes.md) — every firmware-visible deviation
 - [`../sw/README.md`](../sw/README.md) — core support library

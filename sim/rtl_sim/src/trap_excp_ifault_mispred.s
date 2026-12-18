@@ -239,6 +239,7 @@ copy_a:
     li   t4, SRAMX_TOP
     sw   t3, 0(t4)
     lw   t3, 0(t4)                 # read-back: stores drained before fetch
+    fence.i                        # the copied code is fetched next (an I-cache may hold an older copy)
 
     li   t0, SRAMX_RUN_A           # land on the branch
     jalr x0, t0, 0
@@ -284,6 +285,7 @@ fill_b:
     addi t2, t2, 4
     bne  t2, t4, fill_b
     lw   t3, -4(t4)                # read-back last word: stores committed
+    fence.i                        # the copied code is fetched next (an I-cache may hold an older copy)
 
     li   t0, SRAMX_RUN             # land on the branch
     jalr x0, t0, 0

@@ -20,11 +20,11 @@ module  ahb_bus_system #(
 
 // PARAMETERs
 //======================================
-    parameter                ROM_SIZE        = 8*1024,                // Size of the ROM memory instance (in Bytes)
-    parameter                SRAM_X_SIZE     = 8*1024,                // Size of the Executable SRAM memory instance (in Bytes)
-    parameter                SRAM_NX_SIZE    = 8*1024,                // Size of the Non-executable SRAM memory instance (in Bytes)
-    parameter                PLIC_NUM_SRC    = 31,                    // PLIC: number of external interrupt sources
-    parameter                PLIC_SU_MODE_EN = 1                      // PLIC: per-hart S-context (must match core SU_MODE_EN)
+    parameter                    ROM_SIZE        = 8*1024,            // Size of the ROM memory instance (in Bytes)
+    parameter                    SRAM_X_SIZE     = 8*1024,            // Size of the Executable SRAM memory instance (in Bytes)
+    parameter                    SRAM_NX_SIZE    = 8*1024,            // Size of the Non-executable SRAM memory instance (in Bytes)
+    parameter                    PLIC_NUM_SRC    = 31,                // PLIC: number of external interrupt sources
+    parameter                    PLIC_SU_MODE_EN = 1                  // PLIC: per-hart S-context (must match core SU_MODE_EN)
 
 ) (
 
@@ -32,6 +32,15 @@ module  ahb_bus_system #(
     input  wire                  hclk_i,
     input  wire                  hresetn_i,
     output wire                  hclk_en_o,
+
+// CORE CACHE SIDEBAND
+    input  wire                  cache_inst_discard_i,                // core cache_inst_discard_o: the fetch in its data phase will be dropped
+    input  wire                  cache_inst_inval_i,                  // core cache_inst_inval_o: FENCE.I, invalidate the I-side
+    input  wire                  porn_i,                              // power-on reset (ARV_TB_REAL_CACHE: the caches' memory-port state)
+    input  wire                  cache_data_clean_req_i,              // core cache_data_clean_req_o
+    input  wire                  cache_data_wfi_clean_i,   // the core's cache_data_wfi_clean_o (real D-caches)
+    output wire                  cache_data_clean_ack_o,              // to the core's cache_data_clean_ack_i
+    output wire                  cache_data_wbuf_empty_o,             // ARV_TB_REAL_CACHE: the D-caches' wbuf_empty_o (else 1)
 
 // RANDOM WAIT STATES CONFIGURATION
     input  wire           [31:0] s_rom_number_ws_i,
@@ -136,9 +145,9 @@ module  ahb_bus_system #(
     output wire           [31:0] periph2_reg_07_o,
 
 // AHB PLIC
-    input  wire [PLIC_NUM_SRC:0] plic_irq_src_i,        // External level lines into the PLIC; bit 0 ignored
-    output wire                  plic_irq_m_external_o, // M-mode external IRQ to the core
-    output wire                  plic_irq_s_external_o, // S-mode external IRQ to the core (0 when PLIC_SU_MODE_EN=0)
+    input  wire [PLIC_NUM_SRC:0] plic_irq_src_i,          // External level lines into the PLIC; bit 0 ignored
+    output wire                  plic_irq_m_external_o,   // M-mode external IRQ to the core
+    output wire                  plic_irq_s_external_o,   // S-mode external IRQ to the core (0 when PLIC_SU_MODE_EN=0)
 
 // AHB ACLINT
     input  wire                  hclk_aon_i,              // Always-on AHB-frequency clock (free-running copy of hclk_i)
@@ -350,7 +359,7 @@ wire                     ws_s_rom_hreadyout;
 wire                     ws_s_rom_hresp;
 wire                     ws_s_rom_hsel;
 wire              [31:0] ws_s_rom_haddr;
-wire      [HAUSER_W-1:0] ws_s_rom_hauser;
+wire      [HAUSER_W+3:0] ws_s_rom_hauser;                              // {HMASTER, HAUSER}
 wire               [3:0] ws_s_rom_hprot;
 wire                     ws_s_rom_hready;
 wire               [2:0] ws_s_rom_hsize;
@@ -363,7 +372,7 @@ wire                     ws_s_sram_x_hreadyout;
 wire                     ws_s_sram_x_hresp;
 wire                     ws_s_sram_x_hsel;
 wire              [31:0] ws_s_sram_x_haddr;
-wire      [HAUSER_W-1:0] ws_s_sram_x_hauser;
+wire      [HAUSER_W+3:0] ws_s_sram_x_hauser;                           // {HMASTER, HAUSER}
 wire               [3:0] ws_s_sram_x_hprot;
 wire                     ws_s_sram_x_hready;
 wire               [2:0] ws_s_sram_x_hsize;
@@ -834,6 +843,153 @@ ahb_decoder #(.ROM_SIZE(ROM_SIZE), .SRAM_X_SIZE(SRAM_X_SIZE), .SRAM_NX_SIZE(SRAM
 );
 
 
+
+//=============================================================================
+// 4a) BENCH CACHE TIMING MODEL (ARV_TB_ICACHE / ARV_TB_DCACHE)
+//=============================================================================
+//   Tags only: hits get 0 wait states, misses the fill penalty, through the
+//   ROM, SRAM_X and SRAM_NX wait-state inserters (not with FUSED_AHB, which has
+//   no ROM / SRAM_X inserters). Sizes and penalties: ARV_TB_CACHE_* defines.
+//   ARV_TB_CACHE_NX_ONCHIP: SRAM_NX stands for uncached on-chip memory (no
+//   lookup, 0 wait states from the model).
+
+`ifndef ARV_TB_CACHE_I_LINES
+ `define ARV_TB_CACHE_I_LINES 8
+`endif
+`ifndef ARV_TB_CACHE_D_LINES
+ `define ARV_TB_CACHE_D_LINES 8
+`endif
+`ifndef ARV_TB_CACHE_LINE_B
+ `define ARV_TB_CACHE_LINE_B 32
+`endif
+`ifndef ARV_TB_CACHE_I_P
+ `define ARV_TB_CACHE_I_P 9
+`endif
+`ifndef ARV_TB_CACHE_D_P
+ `define ARV_TB_CACHE_D_P 9
+`endif
+`ifndef ARV_TB_CACHE_WB_DEPTH
+ `define ARV_TB_CACHE_WB_DEPTH 4
+`endif
+`ifndef ARV_TB_CACHE_WB_W
+ `define ARV_TB_CACHE_WB_W 3
+`endif
+`ifndef ARV_TB_CACHE_P_RAND
+ `define ARV_TB_CACHE_P_RAND 0
+`endif
+`ifndef ARV_TB_CACHE_SHARED_PORT
+ `define ARV_TB_CACHE_SHARED_PORT 0
+`endif
+`ifndef ARV_TB_CACHE_I_PF
+ `define ARV_TB_CACHE_I_PF 0
+`endif
+`ifndef ARV_TB_CACHE_PF_ABORT
+ `define ARV_TB_CACHE_PF_ABORT 0
+`endif
+
+wire                    cache_model_en;
+wire                    cache_model_busy;              // the model's write buffer still draining: keep the clock running
+wire             [95:0] cache_ws;
+wire             [95:0] cache_ws_all;
+wire                    cache_nx_en;
+
+`ifdef ARV_TB_CACHE_NX_ONCHIP
+assign cache_nx_en = 1'b0;
+`else
+assign cache_nx_en = 1'b1;
+`endif
+
+`ifdef ARV_TB_ICACHE
+ `define ARV_TB_CACHE_ANY
+`endif
+`ifdef ARV_TB_DCACHE
+ `define ARV_TB_CACHE_ANY
+`endif
+
+`ifdef ARV_TB_CACHE_ANY
+ `ifdef ARV_TB_REAL_CACHE
+initial $fatal(1, "ahb_bus_system: ARV_TB_REAL_CACHE excludes ARV_TB_ICACHE / ARV_TB_DCACHE (the timing model)");
+ `endif
+assign cache_model_en = 1'b1;
+cache_timing_model #(
+    .Q         (3),
+`ifdef ARV_TB_ICACHE
+    .I_EN      (1),
+`else
+    .I_EN      (0),
+`endif
+`ifdef ARV_TB_DCACHE
+    .D_EN      (1),
+`else
+    .D_EN      (0),
+`endif
+    .I_LINES   (`ARV_TB_CACHE_I_LINES),
+    .D_LINES   (`ARV_TB_CACHE_D_LINES),
+    .LINE_B    (`ARV_TB_CACHE_LINE_B),
+    .I_P       (`ARV_TB_CACHE_I_P),
+    .D_P       (`ARV_TB_CACHE_D_P),
+    .WB_DEPTH  (`ARV_TB_CACHE_WB_DEPTH),
+    .WB_W      (`ARV_TB_CACHE_WB_W),
+    .P_RAND    (`ARV_TB_CACHE_P_RAND),
+    .SHARED_PORT (`ARV_TB_CACHE_SHARED_PORT),
+    .I_PF      (`ARV_TB_CACHE_I_PF),
+    .PF_ABORT  (`ARV_TB_CACHE_PF_ABORT)
+) cache_timing_model_inst (
+    .clk_i       ( hclk_i        ),
+    .rstn_i      ( hresetn_i     ),
+    .q_valid_i   ( {s_sram_nx_hsel & s_sram_nx_hready & s_sram_nx_htrans[1] & cache_nx_en,
+                    s_sram_x_hsel  & s_sram_x_hready  & s_sram_x_htrans[1],
+                    s_rom_hsel     & s_rom_hready     & s_rom_htrans[1]} ),
+    .q_addr_i    ( {s_sram_nx_haddr,   s_sram_x_haddr,   s_rom_haddr}    ),
+    .q_write_i   ( {s_sram_nx_hwrite,  s_sram_x_hwrite,  s_rom_hwrite}   ),
+    .q_hmaster_i ( {s_sram_nx_hmaster, s_sram_x_hmaster, s_rom_hmaster}  ),
+    .q_discard_i ( cache_discard ),
+    .inval_i     ( cache_inst_inval_i ),
+    .q_ws_o      ( cache_ws_all  ),
+    .busy_o      ( cache_model_busy )
+);
+assign cache_ws = {cache_ws_all[95:64] & {32{cache_nx_en}}, cache_ws_all[63:0]};
+`else
+assign cache_model_en = 1'b0;
+wire   cache_inst_inval_unused = cache_inst_inval_i;
+assign cache_ws       = 96'd0;
+assign cache_ws_all   = 96'd0;
+assign cache_model_busy = 1'b0;
+`endif
+
+//=============================================================================
+// 4b) DISCARD NOTICE TO THE FETCH-SIDE SUBORDINATES
+//=============================================================================
+//   cache_inst_discard_i applies to the data phase of the core's fetch only. Each
+//   subordinate records, when it accepts an address phase, whether the transfer
+//   is a fetch (HMASTER = 0), so a data-port transfer it serves in between,
+//   whatever the fabric arbitration, never sees the notice.
+
+wire                    rom_discard;
+wire                    sram_x_discard;
+wire              [2:0] cache_discard;
+
+`ifndef FUSED_AHB
+reg                     rom_dph_fetch;
+reg                     sram_x_dph_fetch;
+
+always @(posedge hclk_i or negedge hresetn_i)
+  if (!hresetn_i)         rom_dph_fetch    <= 1'b0;
+  else if (s_rom_hready)  rom_dph_fetch    <= s_rom_hsel    & s_rom_htrans[1]    & (s_rom_hmaster    == 4'h0);
+
+always @(posedge hclk_i or negedge hresetn_i)
+  if (!hresetn_i)           sram_x_dph_fetch <= 1'b0;
+  else if (s_sram_x_hready) sram_x_dph_fetch <= s_sram_x_hsel & s_sram_x_htrans[1] & (s_sram_x_hmaster == 4'h0);
+
+assign rom_discard    = cache_inst_discard_i & rom_dph_fetch;
+assign sram_x_discard = cache_inst_discard_i & sram_x_dph_fetch;
+`else
+assign rom_discard    = 1'b0;
+assign sram_x_discard = 1'b0;
+wire   cache_inst_discard_unused = cache_inst_discard_i;
+`endif
+assign cache_discard  = {1'b0, sram_x_discard, rom_discard};
+
 //=============================================================================
 // 5)  ROM MEMORY
 //=============================================================================
@@ -843,7 +999,8 @@ ahb_decoder #(.ROM_SIZE(ROM_SIZE), .SRAM_X_SIZE(SRAM_X_SIZE), .SRAM_NX_SIZE(SRAM
 //
 `ifndef FUSED_AHB
 
-ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_rom_inst (
+// (HAUSER carries HMASTER too: the real caches split fetches from data by it)
+ahb_waitstate_inserter #(HAUSER_W+4) ahb_waitstate_inserter_rom_inst (
 
 // AHB CLOCK & RESET
     .hclk_i                ( s_rom_hclk                                ),
@@ -852,10 +1009,13 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_rom_inst (
 
     .number_ws_i           ( s_rom_number_ws_i                         ),
     .random_ws_en_i        ( s_rom_random_ws_en_i                      ),
+    .ws_now_en_i           ( cache_model_en                            ),
+    .ws_now_i              ( cache_ws[31:0]                            ),
+    .discard_i             ( rom_discard                               ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_rom_haddr                               ),
-    .hauser_i              ( s_rom_hauser                              ),
+    .hauser_i              ({s_rom_hmaster, s_rom_hauser}              ),
     .hprot_i               ( s_rom_hprot                               ),
     .hready_i              ( s_rom_hready                              ),
     .hsize_i               ( s_rom_hsize                               ),
@@ -882,6 +1042,40 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_rom_inst (
     .s_hresp_i             ( ws_s_rom_hresp                            )
  );
 
+`ifdef ARV_TB_REAL_CACHE
+// the real caches in front of the ROM array (writes to it are dropped)
+wire [ROM_ADDRW-1:0]  rc_rom_i_ra, rc_rom_d_ra, rc_rom_d_wa;
+wire           [31:0] rc_rom_d_wd;
+wire            [3:0] rc_rom_d_ws;
+wire                  rc_rom_d_we;
+wire                  rc_rom_ack, rc_rom_wbe;
+// array words read procedurally, half a cycle before the models take them
+// (a variable-index read of another module's array on a port is avoided)
+reg            [31:0] rc_rom_i_rd, rc_rom_d_rd;
+always @(negedge hclk_i) begin
+    rc_rom_i_rd = rom_inst0.mem[rc_rom_i_ra];
+    rc_rom_d_rd = rom_inst0.mem[rc_rom_d_ra];
+end
+// memory-port arbitration of the four caches: {sram_x D, sram_x I, rom D, rom I}
+wire             [3:0] rc_port_req, rc_port_busy, rc_port_gnt;
+cache_front #(.IW(ROM_ADDRW)) cache_front_rom_inst (
+    .hclk_i (hclk_i), .hresetn_i (hresetn_i), .porn_i (porn_i), .hclk_en_o (ws_s_rom_hclk_en),
+    .hsel_i (ws_s_rom_hsel), .haddr_i (ws_s_rom_haddr), .htrans_i (ws_s_rom_htrans), .hsize_i (ws_s_rom_hsize),
+    .hwrite_i (ws_s_rom_hwrite), .hprot_i (ws_s_rom_hprot), .hmaster_i (ws_s_rom_hauser[HAUSER_W+3:HAUSER_W]),
+    .hwdata_i (ws_s_rom_hwdata), .hready_i (ws_s_rom_hready),
+    .hreadyout_o (ws_s_rom_hreadyout), .hrdata_o (ws_s_rom_hrdata), .hresp_o (ws_s_rom_hresp),
+    .discard_i (cache_inst_discard_i), .inval_i (cache_inst_inval_i),
+    .clean_req_i (cache_data_clean_req_i), .wfi_clean_i (cache_data_wfi_clean_i), .clean_ack_o (rc_rom_ack), .wbuf_empty_o (rc_rom_wbe),
+    .i_ra_o (rc_rom_i_ra), .i_rd_i (rc_rom_i_rd),
+    .d_ra_o (rc_rom_d_ra), .d_rd_i (rc_rom_d_rd),
+    .d_we_o (rc_rom_d_we), .d_wa_o (rc_rom_d_wa), .d_wd_o (rc_rom_d_wd), .d_ws_o (rc_rom_d_ws),
+    .port_req_o (rc_port_req[1:0]), .port_busy_o (rc_port_busy[1:0]), .port_gnt_i (rc_port_gnt[1:0])
+);
+assign rom0_addr = {ROM_ADDRW{1'b0}};
+assign rom0_cen  = 1'b1;
+assign rom0_clk  = hclk_i;
+wire   rc_rom_unused = rc_rom_d_we | (|rc_rom_d_wa) | (|rc_rom_d_wd) | (|rc_rom_d_ws) | (|rom0_dout);
+`else
 ahb_rom_controller #(ROM_SIZE) ahb_rom_ctrl_inst0 (
 
 // AHB CLOCK & RESET
@@ -907,6 +1101,8 @@ ahb_rom_controller #(ROM_SIZE) ahb_rom_ctrl_inst0 (
     .rom_cen_o             ( rom0_cen                                  ),
     .rom_clk_o             ( rom0_clk                                  )
  );
+
+`endif
 
 // Architectural clock-gate
 always @(hclk_i or s_rom_hclk_en or ws_s_rom_hclk_en)
@@ -934,7 +1130,7 @@ rom #(ROM_ADDRW, ROM_SIZE) rom_inst0 (
 //
 `ifndef FUSED_AHB
 
-ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_sram_x_inst (
+ahb_waitstate_inserter #(HAUSER_W+4) ahb_waitstate_inserter_sram_x_inst (
 
 // AHB CLOCK & RESET
     .hclk_i                ( s_sram_x_hclk                             ),
@@ -943,10 +1139,13 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_sram_x_inst (
 
     .number_ws_i           ( s_sram_x_number_ws_i                      ),
     .random_ws_en_i        ( s_sram_x_random_ws_en_i                   ),
+    .ws_now_en_i           ( cache_model_en                            ),
+    .ws_now_i              ( cache_ws[63:32]                           ),
+    .discard_i             ( sram_x_discard                            ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_sram_x_haddr                            ),
-    .hauser_i              ( s_sram_x_hauser                           ),
+    .hauser_i              ({s_sram_x_hmaster, s_sram_x_hauser}        ),
     .hprot_i               ( s_sram_x_hprot                            ),
     .hready_i              ( s_sram_x_hready                           ),
     .hsize_i               ( s_sram_x_hsize                            ),
@@ -973,6 +1172,58 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_sram_x_inst (
     .s_hresp_i             ( ws_s_sram_x_hresp                         )
  );
 
+`ifdef ARV_TB_REAL_CACHE
+// the real caches in front of the executable SRAM array
+wire [SRAM_X_ADDRW-1:0] rc_sx_i_ra, rc_sx_d_ra, rc_sx_d_wa;
+wire             [31:0] rc_sx_d_wd;
+wire              [3:0] rc_sx_d_ws;
+wire                    rc_sx_d_we;
+wire                    rc_sx_ack, rc_sx_wbe;
+reg              [31:0] rc_sx_i_rd, rc_sx_d_rd;
+always @(negedge hclk_i) begin
+    rc_sx_i_rd = sram_x_inst.mem[rc_sx_i_ra];
+    rc_sx_d_rd = sram_x_inst.mem[rc_sx_d_ra];
+end
+cache_front #(.IW(SRAM_X_ADDRW)) cache_front_sram_x_inst (
+    .hclk_i (hclk_i), .hresetn_i (hresetn_i), .porn_i (porn_i), .hclk_en_o (ws_s_sram_x_hclk_en),
+    .hsel_i (ws_s_sram_x_hsel), .haddr_i (ws_s_sram_x_haddr), .htrans_i (ws_s_sram_x_htrans), .hsize_i (ws_s_sram_x_hsize),
+    .hwrite_i (ws_s_sram_x_hwrite), .hprot_i (ws_s_sram_x_hprot), .hmaster_i (ws_s_sram_x_hauser[HAUSER_W+3:HAUSER_W]),
+    .hwdata_i (ws_s_sram_x_hwdata), .hready_i (ws_s_sram_x_hready),
+    .hreadyout_o (ws_s_sram_x_hreadyout), .hrdata_o (ws_s_sram_x_hrdata), .hresp_o (ws_s_sram_x_hresp),
+    .discard_i (cache_inst_discard_i), .inval_i (cache_inst_inval_i),
+    .clean_req_i (cache_data_clean_req_i), .wfi_clean_i (cache_data_wfi_clean_i), .clean_ack_o (rc_sx_ack), .wbuf_empty_o (rc_sx_wbe),
+    .i_ra_o (rc_sx_i_ra), .i_rd_i (rc_sx_i_rd),
+    .d_ra_o (rc_sx_d_ra), .d_rd_i (rc_sx_d_rd),
+    .d_we_o (rc_sx_d_we), .d_wa_o (rc_sx_d_wa), .d_wd_o (rc_sx_d_wd), .d_ws_o (rc_sx_d_ws),
+    .port_req_o (rc_port_req[3:2]), .port_busy_o (rc_port_busy[3:2]), .port_gnt_i (rc_port_gnt[3:2])
+);
+`ifdef ARV_TB_RC_SHARED
+// one memory port for the four caches (one request at a time, round-robin), as one
+// controller port pair behind a shared SDRAM
+cache_port_arb #(.N(4)) u_rc_port_arb (
+    .clk_i (hclk_i), .rst_n_i (porn_i), .req_i (rc_port_req), .busy_i (rc_port_busy), .gnt_o (rc_port_gnt)
+);
+`else
+assign rc_port_gnt = 4'hF;
+wire   rc_port_unused = (|rc_port_req) | (|rc_port_busy);
+`endif
+// the D-cache's memory writes go straight into the array (byte strobes)
+reg              [31:0] rc_sx_old;
+always @(posedge hclk_i)
+    if (rc_sx_d_we) begin
+        rc_sx_old = sram_x_inst.mem[rc_sx_d_wa];
+        sram_x_inst.mem[rc_sx_d_wa] <= {rc_sx_d_ws[3] ? rc_sx_d_wd[31:24] : rc_sx_old[31:24],
+                                        rc_sx_d_ws[2] ? rc_sx_d_wd[23:16] : rc_sx_old[23:16],
+                                        rc_sx_d_ws[1] ? rc_sx_d_wd[15:8]  : rc_sx_old[15:8],
+                                        rc_sx_d_ws[0] ? rc_sx_d_wd[7:0]   : rc_sx_old[7:0]};
+    end
+assign sram_x_addr = {SRAM_X_ADDRW{1'b0}};
+assign sram_x_cen  = 1'b1;
+assign sram_x_clk  = hclk_i;
+assign sram_x_din  = 32'h0;
+assign sram_x_wen  = 4'hf;
+wire   rc_sx_unused = |sram_x_dout;
+`else
 ahb_sram_controller #(SRAM_X_SIZE) ahb_sram_x_ctrl_inst (
 
 // AHB CLOCK & RESET
@@ -1001,12 +1252,30 @@ ahb_sram_controller #(SRAM_X_SIZE) ahb_sram_x_ctrl_inst (
     .sram_wen_o            ( sram_x_wen                                )
  );
 
+`endif
+
 // Architectural clock-gate
 always @(hclk_i or s_sram_x_hclk_en or ws_s_sram_x_hclk_en)
   if (~hclk_i) s_sram_x_hclk_en_latch <= (s_sram_x_hclk_en | ws_s_sram_x_hclk_en);
 assign  s_sram_x_hclk  =  (hclk_i & s_sram_x_hclk_en_latch);
 
 `endif // FUSED_AHB
+
+// data-side cache sideband
+`ifdef ARV_TB_REAL_CACHE
+ `ifdef FUSED_AHB
+initial $fatal(1, "ahb_bus_system: ARV_TB_REAL_CACHE needs the ROM / SRAM_X wait-state inserters (not FUSED_AHB)");
+assign cache_data_clean_ack_o  = cache_data_clean_req_i;
+assign cache_data_wbuf_empty_o = 1'b1;
+ `else
+assign cache_data_clean_ack_o  = rc_rom_ack & rc_sx_ack;
+assign cache_data_wbuf_empty_o = rc_rom_wbe & rc_sx_wbe;
+ `endif
+`else
+assign cache_data_clean_ack_o  = cache_data_clean_req_i;    // no data-side cache: done at once
+assign cache_data_wbuf_empty_o = 1'b1;
+`endif
+
 
 sram #(SRAM_X_ADDRW, SRAM_X_SIZE) sram_x_inst (
 
@@ -1038,6 +1307,9 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_sram_lo_x_inst (
 
     .number_ws_i           ( s_sram_x_number_ws_i                      ),  // Use same setting as the other executable SRAM
     .random_ws_en_i        ( s_sram_x_random_ws_en_i                   ),  // Use same setting as the other executable SRAM
+    .ws_now_en_i           ( 1'b0                                      ),
+    .ws_now_i              ( 32'd0                                     ),
+    .discard_i             ( 1'b0                                      ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_sram_lo_x_haddr                         ),
@@ -1076,7 +1348,7 @@ ahb_sram_controller #(SRAM_LO_X_SIZE) ahb_sram_lo_x_ctrl_inst (
     .hclk_en_o             ( ws_s_sram_lo_x_hclk_en                    ),
 
 // AHB INTERFACE
-    .haddr_i               ( ws_s_sram_lo_x_haddr[SRAM_LO_X_HADDRW-1:0] ),
+    .haddr_i               ( ws_s_sram_lo_x_haddr[SRAM_LO_X_HADDRW-1:0]),
     .hready_i              ( ws_s_sram_lo_x_hready                     ),
     .hsize_i               ( ws_s_sram_lo_x_hsize                      ),
     .htrans_i              ( ws_s_sram_lo_x_htrans                     ),
@@ -1130,6 +1402,9 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_sram_nx_inst (
 
     .number_ws_i           ( s_sram_nx_number_ws_i                     ),
     .random_ws_en_i        ( s_sram_nx_random_ws_en_i                  ),
+    .ws_now_en_i           ( cache_model_en                            ),
+    .ws_now_i              ( cache_ws[95:64]                           ),
+    .discard_i             ( 1'b0                                      ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_sram_nx_haddr                           ),
@@ -1220,6 +1495,9 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_periph0_inst (
 
     .number_ws_i           ( s_periph0_number_ws_i                     ),
     .random_ws_en_i        ( s_periph0_random_ws_en_i                  ),
+    .ws_now_en_i           ( 1'b0                                      ),
+    .ws_now_i              ( 32'd0                                     ),
+    .discard_i             ( 1'b0                                      ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_periph0_haddr                           ),
@@ -1310,6 +1588,9 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_periph1_inst (
 
     .number_ws_i           ( s_periph1_number_ws_i                     ),
     .random_ws_en_i        ( s_periph1_random_ws_en_i                  ),
+    .ws_now_en_i           ( 1'b0                                      ),
+    .ws_now_i              ( 32'd0                                     ),
+    .discard_i             ( 1'b0                                      ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_periph1_haddr                           ),
@@ -1400,6 +1681,9 @@ ahb_waitstate_inserter #(HAUSER_W) ahb_waitstate_inserter_periph2_inst (
 
     .number_ws_i           ( s_periph2_number_ws_i                     ),
     .random_ws_en_i        ( s_periph2_random_ws_en_i                  ),
+    .ws_now_en_i           ( 1'b0                                      ),
+    .ws_now_i              ( 32'd0                                     ),
+    .discard_i             ( 1'b0                                      ),
 
 // AHB INTERFACE (TO FABRIC OR DRIVER)
     .haddr_i               ( s_periph2_haddr                           ),
@@ -1574,6 +1858,7 @@ ahb_aclint #(.NUM_HARTS     ( 1                   ),
     .clk_lf_i              ( clk_lf_i                                  ),
     .resetn_lf_i           ( resetn_lf_i                               ),
     .scan_mode_i           ( 1'b0                                      ),   // functional mode
+    .dbg_stoptime_i        ( 1'b0                                      ),  // MTIME not held in Debug Mode here
 
 // AHB-LITE SLAVE INTERFACE
     .hsel_i                ( s_aclint_hsel                             ),
@@ -1617,6 +1902,8 @@ assign  s_aclint_hclk  =  (hclk_i & s_aclint_hclk_en_latch);
 
 `ifdef FUSED_AHB
 assign  hclk_en_o       =   interconnect_hclk_en  |
+                            cache_model_busy      |
+                            cache_inst_inval_i    |      // the I-side must see the FENCE.I pulse
                             s_sram_nx_hclk_en     |
                             ws_s_sram_nx_hclk_en  |
                             s_periph0_hclk_en     |
@@ -1629,6 +1916,8 @@ assign  hclk_en_o       =   interconnect_hclk_en  |
                             s_aclint_hclk_en      ;
 `else
 assign  hclk_en_o       =   interconnect_hclk_en  |
+                            cache_model_busy      |
+                            cache_inst_inval_i    |      // the I-side must see the FENCE.I pulse
                             s_rom_hclk_en         |
                             ws_s_rom_hclk_en      |
                             s_sram_x_hclk_en      |
@@ -1667,7 +1956,7 @@ assign                   s_rom_hmaster_unused         = s_rom_hmaster;
 wire                     s_rom_hmastlock_unused;
 assign                   s_rom_hmastlock_unused       = s_rom_hmastlock;
 
-wire      [HAUSER_W-1:0] ws_s_rom_hauser_unused;
+wire      [HAUSER_W+3:0] ws_s_rom_hauser_unused;
 assign                   ws_s_rom_hauser_unused       = ws_s_rom_hauser;
 
 wire               [3:0] ws_s_rom_hprot_unused;
@@ -1686,7 +1975,7 @@ assign                   s_sram_x_hmaster_unused      = s_sram_x_hmaster;
 wire                     s_sram_x_hmastlock_unused;
 assign                   s_sram_x_hmastlock_unused    = s_sram_x_hmastlock;
 
-wire      [HAUSER_W-1:0] ws_s_sram_x_hauser_unused;
+wire      [HAUSER_W+3:0] ws_s_sram_x_hauser_unused;
 assign                   ws_s_sram_x_hauser_unused    = ws_s_sram_x_hauser;
 
 wire               [3:0] ws_s_sram_x_hprot_unused;

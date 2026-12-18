@@ -34,7 +34,6 @@ module  arv_csr_cntr (
     input  wire           inst_retired_i,
     input  wire           minstret_undo_i,     // sync exception taken: un-retire the counted instruction
     input  wire           stopcount_freeze_i,  // dcsr.stopcount & Debug Mode: freeze increments (writes still land)
-    input  wire           dm_acsr_active_i,    // the CSR access is the Debug Module's, not a dispatched instruction
 
 // TIME INTERFACE
     output wire           time_req_o,
@@ -118,41 +117,37 @@ arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_mcycle_hi (
 //------------------------------------------------------------------
 wire  [2:0] mcountinhibit_nxt = mcountinhibit_wr ? register_value_nxt_i[2:0] : mcountinhibit_reg;
 
-// A write takes effect after the writing instruction completes (Priv 3.1.11), so an
-// instruction retiring in the write cycle still counts on top of the written value
-// (minstret_co, carry into the other half included). Carries are gated by an actual
-// step so that stall cycles with lo == 0xFFFFFFFF do not increment hi.
-// minstret_undo_i un-retires the instruction that caused a synchronous exception.
-wire        minstret_co       = inst_retired_i & !mcountinhibit_nxt[2] & ~stopcount_freeze_i;
-wire        minstret_cnt_en   = !mcountinhibit_nxt[2] & ~minstret_wr & ~minstreth_wr & ~stopcount_freeze_i;
-wire        minstret_inc      = inst_retired_i   & minstret_cnt_en;
-wire        minstret_dec      = minstret_undo_i  & minstret_cnt_en;
+// The dispatch pulse is registered: an instruction is counted in the cycle after its dispatch,
+// i.e. in its first EX cycle (stopcount applies at dispatch). A CSR access to minstret is in EX
+// in exactly that cycle, so a read sees the count of the instructions before it, and a minstret
+// write replaces the writer's own pulse: the written value holds after the writer (Priv 3.1.11).
+// A minstreth write leaves the low half counting, the writer included; a carry out of that
+// count is lost to the written high half, as for an instruction counted before the write.
+// The pulse of the instruction after an mcountinhibit write sees the written value.
+// Carries are gated by an actual step so that cycles with lo == 0xFFFFFFFF and no step do not
+// increment hi. minstret_undo_i un-retires the instruction that caused a synchronous exception;
+// it never precedes that instruction's pulse.
+wire        minstret_retire_q;
+arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_minstret_retire (
+                    .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1),
+                                                         .d_i (inst_retired_i & ~stopcount_freeze_i),
+                                                         .q_o (minstret_retire_q));
+wire        minstret_inc      = minstret_retire_q & !mcountinhibit_reg[2] & ~minstret_wr;
+wire        minstret_dec      = minstret_undo_i   & !mcountinhibit_nxt[2] & ~minstret_wr & ~minstreth_wr & ~stopcount_freeze_i;
 wire        minstret_step     = minstret_inc ^ minstret_dec;   // 0 when both or neither
 wire        minstret_down     = minstret_dec & ~minstret_inc;
 
 wire        minstret_incr_msb = (minstret_reg[31:0] == 32'hFFFFFFFF) & minstret_step & ~minstret_down;
 wire        minstret_decr_msb = (minstret_reg[31:0] == 32'h00000000) & minstret_step &  minstret_down;
-wire        minstret_wr_carry = minstret_wr  & minstret_co & (register_value_nxt_i == 32'hFFFFFFFF);
-wire        minstreth_wr_cy   = minstreth_wr & minstret_co & (minstret_reg[31:0]   == 32'hFFFFFFFF);
-
-wire        minstret_lo_en    = minstret_wr  | minstret_step | (minstreth_wr & minstret_co);
-wire [31:0] minstret_lo_nxt   = minstret_wr  ? (register_value_nxt_i + {31'h0, minstret_co}) :
-                                minstreth_wr ? (minstret_reg[31:0]   + 32'h00000001)         :
+wire        minstret_lo_en    = minstret_wr  | minstret_step;
+wire [31:0] minstret_lo_nxt   = minstret_wr  ?  register_value_nxt_i :
                                                (minstret_reg[31:0]   + (minstret_down ? 32'hFFFFFFFF : 32'h00000001));
-wire        minstret_hi_en    = minstreth_wr | minstret_incr_msb | minstret_decr_msb | minstret_wr_carry;
-wire [31:0] minstret_hi_nxt   = minstreth_wr ? (register_value_nxt_i + {31'h0, minstreth_wr_cy}) :
+wire        minstret_hi_en    = minstreth_wr | minstret_incr_msb | minstret_decr_msb;
+wire [31:0] minstret_hi_nxt   = minstreth_wr ?  register_value_nxt_i :
                                                (minstret_reg[63:32]  + (minstret_down ? 32'hFFFFFFFF : 32'h00000001));
 
-// A CSR read of minstret executes in EX, after its own dispatch was counted: report the
-// count of the instructions before it. minstret_self_q = the last dispatched instruction
-// (the reader, while it is in EX) was counted. A Debug Module abstract read is not a
-// dispatched instruction and sees the count unchanged.
-wire        minstret_self_q;
-arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_minstret_self (
-                    .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(inst_retired_i),
-                                                         .d_i (minstret_co),
-                                                         .q_o (minstret_self_q));
-wire [63:0] minstret_rd       = minstret_reg - {63'h0, minstret_self_q & ~dm_acsr_active_i};
+// No pulse is in flight while a CSR instruction or a Debug Module abstract access reads it.
+wire [63:0] minstret_rd       = minstret_reg;
 
 arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_minstret_lo (
                     .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(minstret_lo_en),

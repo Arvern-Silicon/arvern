@@ -95,7 +95,6 @@ module  arv_csr_traps (
 // PIPELINE READY SIGNALS (FOR DRAIN DETECTION)
     input  wire           ex_alu_ready_i,
     input  wire           ex_ldst_ready_i,
-    input  wire           ex_ldst_unresolved_i,   // EX load/store whose fault status is not yet known
     input  wire           ex_pmp_refetch_i,       // PMP CSR write in EX: the pending fetch fault was checked under the old PMP state
     input  wire           ex_csr_ready_i,
     input  wire           ex_uop_has_branch_i,
@@ -518,7 +517,7 @@ if (DEBUG_EN) begin : g_debug
         .resethaltreq_i          ( resethaltreq_i         ),                        // DM resethaltreq state -> halt out of reset (cause=5)
         .trap_pending_i          ( trap_pending         ),
         .entry_defer_i           ((excp_detect_in_ex & ~ls_debug_fire) |                       // let an older EX fault latch before a halt/step entry,
-                                   ex_ldst_unresolved_i | ((ex_uop_has_branch_i | ~ex_uop_ready_i) & ~ls_debug_fire) ), // and a UOP sequence to complete first; a load/store
+                                   ((ex_uop_has_branch_i | ~ex_uop_ready_i) & ~ls_debug_fire) ),                        // and a UOP sequence to complete first; a load/store
                                                                                                    // watchpoint outranks its own access's misalign/access
                                                                                                    // fault and aborts the UOP sequence, so it enters now
         .nmip_i                  ( nmi_any_source         ),  // dcsr.nmip: pin (registered) OR sticky data-bus-error RNMI
@@ -1746,11 +1745,11 @@ wire     s_irq_global_en       =  current_in_user    | (sstatus_sie & current_in
 // + Instruction Decode Trap  --> Stop instruction Fetch+Decode, wait until EX and WB are not busy
 // + Execute Trap             --> Stop instruction Fetch+Decode+Execute, wait until WB is not busy
 // + WB Trap                  --> Stop all
-// An older instruction still owns EX with an open outcome: a load/store whose fault status is
-// unresolved, or a Zcmp/Zcmt sequence still issuing micro-ops. A younger fetch fault must not
-// latch before it: the older fault could no longer be taken.
-wire     ex_older_open         =  ex_ldst_unresolved_i | ~ex_uop_ready_i;
-wire     id_inst_access_fault  =  id_excp_inst_access_fault_i & ~ex_older_open & ~ex_pmp_refetch_i;
+// An older instruction still owns EX with an open outcome: a Zcmp/Zcmt sequence still issuing
+// micro-ops. A younger fetch fault must not latch before it: the older fault could no longer be taken.
+// Behind a sleeping WFI it waits for the wake, like any younger instruction (no trap while asleep).
+wire     ex_older_open         = ~ex_uop_ready_i;
+wire     id_inst_access_fault  =  id_excp_inst_access_fault_i & ~ex_older_open & ~ex_pmp_refetch_i & ~id_wfi_active_i;
 
 assign   excp_detect_in_if     =  if_excp_inst_address_misaligned_i;
 // The Sdtrig action=0 execute breakpoint is an ID-stage exception: include it so trap_stage[1]
@@ -1839,9 +1838,9 @@ assign   excp_vector_cause   = {(excp_vector_highest[5] & current_in_machine),  
                                  1'b0,                                                                       //       - cause: 10
                                 (excp_vector_highest[5] & current_in_supervisor),                            // ID    - cause:  9
                                 (excp_vector_highest[5] & current_in_user),                                  // ID    - cause:  8
-                                 excp_vector_highest[9],                                                     // WB    - cause:  7
+                                 excp_vector_highest[9],                                                     // EX    - cause:  7
                                  excp_vector_highest[11],                                                    // EX    - cause:  6
-                                 excp_vector_highest[8] & ~ex_uop_jt_active_i,                               // (Zcmt table fetch -> cause 1)                                                     // WB    - cause:  5
+                                 excp_vector_highest[8] & ~ex_uop_jt_active_i,                               // (Zcmt table fetch -> cause 1)                                                     // EX    - cause:  5
                                  excp_vector_highest[10],                                                    // EX    - cause:  4
                                 (excp_vector_highest[0] | excp_vector_highest[6] | excp_vector_highest[7]),  // ID    - cause:  3
                                  excp_vector_highest[2] | excp_vector_highest[3],                            // ID/EX - cause:  2
@@ -2206,7 +2205,8 @@ arv_dff #(.ARST_EN(ARST_EN)) u_irq_older_open (
 arv_dff #(.ARST_EN(ARST_EN)) u_irq_older_last (
               .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(irq_older_last_nxt), .q_o(irq_older_last));
 
-assign   irq_detect        = |(irq_vector_cause) & ~csr_irq_config_wr & ~irq_suppress_post_mret & ~dbg_step_no_irq
+// |irq_vector_cause == |irq_vector_prio: keeps the priority isolate off the trap_stall_o path
+assign   irq_detect        = ((|irq_vector_prio_m) | (|irq_vector_prio_s)) & ~csr_irq_config_wr & ~irq_suppress_post_mret & ~dbg_step_no_irq
                                                  &  mnstatus_nmie & ~irq_older_open & ~irq_older_last;
 // Ssdbltrp double-trap redirect for INTERRUPTS: same mechanism as the exception pair
 // above -- an interrupt whose delegation routing targets S-mode while SDT=1 & DTE=1 is
@@ -2248,9 +2248,9 @@ assign   mnret_taken       =  id_opcode_mnret_i  & ~trap_pending;
 // cycle as MRET would set trap_pending while mret_taken also fires, corrupting
 // MSTATUS and preventing the MRET return from completing.
 
-// Async sources wait while an EX load/store still has an unresolved fault status: once it
-// resolves, a fault and the interrupt are detected in the same cycle and the exception wins
-// below (precise ordering; the interrupt stays level-pending).
+// A decoded load/store reaches EX with its base already read, so its fault status is known in
+// its first EX cycle: a fault and an interrupt detected in the same cycle resolve as the exception
+// (precise ordering; the interrupt stays level-pending).
 // A Zcmp/Zcmt sequence in flight is entered only where it can be killed (push/pop with a
 // load/store still ahead, kill enabled): the sequencer then issues nothing more, drains its
 // data phase and restarts from scratch after the handler. Anywhere else (last load/store,
@@ -2259,7 +2259,7 @@ assign   mnret_taken       =  id_opcode_mnret_i  & ~trap_pending;
 assign uop_async_ok        = ex_uop_ready_i |
                              (ex_uop_kill_window_i & ((marv_ctl_i[1] & irq_detect) | nmi_detect) &
                               ~(uop_kill_suppress & marv_ctl_i[2]));
-wire async_detect          = (irq_detect | nmi_detect) & ~ex_ldst_unresolved_i & uop_async_ok;
+wire async_detect          = (irq_detect | nmi_detect) & uop_async_ok;
 wire trap_pending_set      = (excp_detect | async_detect)               &    // a trap source is firing this cycle
                               ~trap_pending                           &    // no trap already pending
                               ~trap_branch_detect_r                     &    // not the cycle of an outgoing trap-branch redirect

@@ -17,7 +17,7 @@ The feature is configurable by parameter and **disabled by default**
 (`DEBUG_EN = 0`). With `DEBUG_EN=0` the DM, DMI, SBA and trigger logic are not
 instantiated and every debug port is tied off. This document is the reference for
 the feature *as it exists in the RTL*: the top-level interface, the DMI bus protocol
-(an APB4 slave), the Debug Module register map, the hart-side debug CSRs, and the
+(an APB4 completer), the Debug Module register map, the hart-side debug CSRs, and the
 Sdtrig triggers.
 
 **Audience.** Two readers:
@@ -52,7 +52,7 @@ onto aRVern as follows:
 | RISC-V Debug Spec block         | aRVern implementation                               |
 |---------------------------------|-----------------------------------------------------|
 | Debug Module (DM)               | **`arv_debug_dm.v`** — inside `arvern.v`            |
-| Debug Module Interface (DMI)    | **APB4 slave bus** in the `hclk` domain (§5)        |
+| Debug Module Interface (DMI)    | **APB4 completer bus** in the `hclk` domain (§5)    |
 | Debug Transport Module (DTM)    | **external IP** (`arv_dtm`; §5), drives the DMI bus |
 | Sdtrig triggers                 | **`arv_debug_trigger.v`**                           |
 
@@ -74,7 +74,7 @@ The Debug Module reaches processor state over **two independent paths**, with
   reaches the register and CSR files directly, through dedicated side-ports into
   `arv_int_registers.v` and `arv_csr_top.v`. That is safe *because* the hart is frozen
   (no pipeline hazard) — which is exactly why this path requires a halt.
-- **Memory — halted or running.** SBA is a dedicated AHB-Lite master that shares the
+- **Memory — halted or running.** SBA is a dedicated AHB-Lite manager that shares the
   core's data AHB port and **arbitrates** for it, so a debugger can read and write
   memory on a **running** target without halting it first. The hart is stalled only
   for the few cycles of a granted transfer, and only if it wants the data bus then;
@@ -85,7 +85,7 @@ The Debug Module reaches processor state over **two independent paths**, with
 - **Run control** — halt, resume, and reset-halt requests (§6 `dmcontrol`).
 - **Abstract access** — Access Register command for GPRs and CSRs, with
   `aarpostincrement` + `abstractauto` register-file streaming; no Program Buffer (§6).
-- **System Bus Access** — memory reads/writes via a dedicated AHB-Lite master, on a
+- **System Bus Access** — memory reads/writes via a dedicated AHB-Lite manager, on a
   halted **or running** hart (§6).
 - **Debug-Mode entry** — `ebreak`→Debug Mode, single-step, and halt-on-reset
   (`resethaltreq`, `dcsr.cause=5`) (§4, §7).
@@ -100,21 +100,21 @@ The DTM (JTAG, UART, I2C or cJTAG) is a separate IP — `arv_dtm` (§5).
 | Parameter       | Default | Meaning                                                      |
 | --------------- | ------- | ------------------------------------------------------------ |
 | `DEBUG_EN`      | 0       | Master enable.<br>0 ⇒ no DM/DMI; debug CSRs `0x7B0-0x7B3` raise illegal-instruction; all debug/DMI/SBA ports tied off.<br>1 ⇒ Debug Module + DMI bus + abstract Access Register + System Bus Access. |
-| `DM_TRIGGER_NR` | 0       | Number of Sdtrig hardware triggers (0–8). 0 ⇒ no triggers (the trigger CSRs raise illegal-instruction, §8). Values above 8 are treated as 8. Forced off when `DEBUG_EN=0`. |
+| `DM_TRIGGER_NR` | 0       | Number of Sdtrig hardware triggers (0–8). 0 ⇒ no triggers (the trigger CSRs raise illegal-instruction, §8). Values above 8 are treated as 8 in synthesis; a simulation stops at elaboration with `$fatal`. Forced off when `DEBUG_EN=0`. |
 
 ## 3. Top-level interface
 
 All debug ports exist on the boundary in every config (Verilog cannot remove ports
-conditionally); with `DEBUG_EN=0` they are tied off. The DMI is an **APB4 slave**
+conditionally); with `DEBUG_EN=0` they are tied off. The DMI is an **APB4 completer**
 (PCLK = `hclk_i`, PRESETn = `dbgresetn_i`) which connects point to point to the
-**DTM APB4 master.** Every DMI/status port is synchronous to `hclk`.
+**DTM APB4 requester.** Every DMI/status port is synchronous to `hclk`.
 
 | Port | Dir | Width | Description |
 |------|-----|-------|-------------|
 | `dbgresetn_i`     | in  | 1  | Debug-Module reset (active-low), = APB PRESETn. Separate from `hresetn_i`; see §4. |
 | `dbg_ndmreset_o` | out | 1 | `dmcontrol.ndmreset` — system-reset request (level). |
 | `dbg_debug_mode_o` | out | 1 | Hart is in Debug Mode. |
-| `dbg_halted_o` | out | 1 | Hart has halted (drain-qualified). |
+| `dbg_halted_o` | out | 1 | Hart has halted (drain-qualified, registered: one cycle after the Debug Module sees it). |
 | `dbg_stoptime_o` | out | 1 | `dcsr.stoptime` & Debug Mode: SoC should freeze `mtime`. |
 | `dmi_psel_i`     | in  | 1  | APB select. |
 | `dmi_penable_i`  | in  | 1  | APB enable (ACCESS phase). |
@@ -124,7 +124,7 @@ conditionally); with `DEBUG_EN=0` they are tied off. The DMI is an **APB4 slave*
 | `dmi_pprot_i`    | in  | 3  | APB protection — ignored (standard APB4 signal; unused). |
 | `dmi_pready_o`   | out | 1  | APB ready (1 wait state). |
 | `dmi_prdata_o`   | out | 32 | APB read data. |
-| `dmi_pslverr_o`  | out | 1  | APB slave error — **always 0** at the core boundary (§5). |
+| `dmi_pslverr_o`  | out | 1  | APB transfer error — **always 0** at the core boundary (§5). |
 | `data_hmaster_o`  | out | 1  | Data-AHB transfer tag: 1 = Debug-Module SBA access, 0 = hart software access. |
 
 ## 4. Reset domains — `hresetn` / `dbgresetn` / `ndmreset`
@@ -144,7 +144,8 @@ triggers, the DM is on `dbgresetn_i` and the hart is on `hresetn_i`.
 DM/SBA architectural state is held at its reset value; `dmactive` itself and the APB
 response flops reset on `dbgresetn` alone, so the bus can always raise `dmactive`.
 Clearing `dmactive` while an SBA transfer is on the bus lets that transfer finish
-before the SBA state resets.
+before the SBA state resets; an access still waiting for its data-bus grant
+(`sbbusy=1`, not yet on the bus) is dropped at once.
 
 **SoC integration contract (when `DEBUG_EN=1` and halt-on-reset is used):**
 
@@ -157,19 +158,19 @@ before the SBA state resets.
   in reset while `ndmreset=1`, released when the debugger writes 0) while holding
   **`dbgresetn_i` HIGH**. The hart then resets and — if `resethaltreq` is set — halts
   out of reset at the reset vector with `dcsr.cause=5`, while the DM and the debug
-  session survive. Reset-synchronizer and clock requirements are in
+  session survive. Reset-synchroniser and clock requirements are in
   [`integration_guide.md` §10.3](integration_guide.md#103-integration-requirements).
-- **Never `dbgresetn_i` alone** while the hart runs: Debug 1.0 §3.2 requires any
+- **Never assert `dbgresetn_i` alone** while the hart runs: Debug 1.0 §3.2 requires any
   DM reset other than `dmactive` to "also reset all the harts accessible to the DM".
   An SBA transfer on the bus is cut mid data phase (a write may land with the reset
   value of its data). To stop the DM without touching the hart, clear `dmactive`.
 
 ## 5. DMI bus protocol (APB4)
 
-The DMI is exposed at the `arvern` top level as an **APB4 slave** in the `hclk` domain
-(PCLK = `hclk_i`, PRESETn = `dbgresetn_i`); a DTM is the APB4 master and bridges its
+The DMI is exposed at the `arvern` top level as an **APB4 completer** in the `hclk` domain
+(PCLK = `hclk_i`, PRESETn = `dbgresetn_i`); a DTM is the APB4 requester and bridges its
 transport clock (TCK for JTAG) to this bus internally. The RISC-V spec does not define
-the DTM↔DM signaling, so APB is an aRVern implementation choice; the DM *register map
+the DTM↔DM signalling, so APB is an aRVern implementation choice; the DM *register map
 and semantics* (§6) are the spec.
 
 **Transfer (as built in `arv_debug_dm.v`):**
@@ -193,7 +194,7 @@ bus errors on the transport — command/bus errors surface in `abstractcs.cmderr
 standard APB4 signals with no function in this point-to-point connection.) The
 `busy`/`failed` op-response codes a DTM reports (a JTAG DTM exposes them in its `dmi`
 register — see the DTM documentation below) are a **DTM-level** concept the DTM
-synthesizes from its own CDC/sticky state.
+synthesises from its own CDC/sticky state.
 
 **Read**
 
@@ -221,11 +222,11 @@ integrator — `dmi_psel_i` must come from an always-on domain — is stated in
 ### DTM integration (`arv_dtm`)
 
 The Debug Transport Module (DTM) is **not** part of the core — it plugs onto the DMI
-bus **point-to-point**. The DTM is the **APB4 master** and aRVern's DMI is the sole
-**APB4 slave** on that bus (PCLK = `hclk_i`, PRESETn = `dbgresetn_i`). Because there
-is exactly one master and one slave, **no APB interconnect, address decode, or
-arbitration is needed** — wire the DTM's `dmi_p*` master ports straight to the core's
-`dmi_p*` slave ports (§3). The DTM also owns the **only clock-domain crossing** in the
+bus **point-to-point**. The DTM is the **APB4 requester** and aRVern's DMI is the sole
+**APB4 completer** on that bus (PCLK = `hclk_i`, PRESETn = `dbgresetn_i`). Because there
+is exactly one requester and one completer, **no APB interconnect, address decode, or
+arbitration is needed** — wire the DTM's `dmi_p*` requester ports straight to the core's
+`dmi_p*` completer ports (§3). The DTM also owns the **only clock-domain crossing** in the
 whole debug path (its transport clock ⇄ `hclk`); everything on the core side is
 synchronous to `hclk`.
 
@@ -239,10 +240,10 @@ A ready-to-use DTM ships **outside** the core as a dedicated FuseSoC IP,
 | 0 | JTAG (IEEE 1149.1) | `arv_dtm_jtag` | OpenOCD with any adapter it supports, a J-Link, or `arvern-tools` (FT232H) |
 | 1 | UART | `arv_dtm_uart` | `arvern-tools` (<https://github.com/Arvern-Silicon/arvern-tools>) |
 | 2 | I2C (shareable bus) | `arv_dtm_i2c` | `arvern-tools` |
-| 3 | cJTAG (IEEE 1149.7 OScan1, 2 pins, point-to-point only) | `arv_dtm_cjtag` | a J-Link in its cJTAG mode: SEGGER Ozone (select cJTAG as the target interface when connecting) or the J-Link GDB Server. OpenOCD over cJTAG is not validated; `arvern-tools` cJTAG support is planned. |
+| 3 | cJTAG (IEEE 1149.7 OScan1, 2 pins, point-to-point only) | `arv_dtm_cjtag` | a J-Link in its cJTAG mode: SEGGER Ozone (select cJTAG as the target interface when connecting) or the J-Link GDB Server. OpenOCD over cJTAG is not validated; `arvern-tools` does not drive cJTAG. |
 
-All transports share one transport-agnostic DMI master (`arv_dtm_dmi_master`, the
-APB4 master). See `arv_dtm/doc/arv_dtm.md` in that repository for the transport-level
+All transports share one transport-agnostic DMI requester (`arv_dtm_dmi_master`, the
+APB4 requester). See `arv_dtm/doc/arv_dtm.md` in that repository for the transport-level
 detail (register models, wire formats, busy/sticky-error and CDC handshake,
 parameters, ports, and block-level testbenches).
 
@@ -307,6 +308,8 @@ supported. The command word is decoded live on the write (the register is WARZ /
 reads 0). The access is performed in a **single busy cycle** while the hart is halted.
 `transfer = 0` is a **legal no-op** (per spec, `regno`/`write` are ignored when
 `transfer = 0`): the command completes with `cmderr = 0` and touches no register.
+This holds on a halted hart: issued while the hart runs, it sets `cmderr = 4`
+like any command.
 
 **`regno` target classes:**
 
@@ -327,6 +330,10 @@ reads 0). The access is performed in a **single busy cycle** while the hart is h
 | 3 | exception | the register does not exist in the hart (`dscratch0/1`; x16–x31 on RV32E; any `regno` outside the CSR and GPR ranges — FPR, vector, custom), or a general-CSR access reported a structural fault (nonexistent / read-only / absent CSR) |
 | 4 | halt/resume | a command was issued while the hart was **not halted** |
 
+One code is reported per command: 4 first (a running hart, before any other check),
+then 2 (unsupported options, also with `transfer = 0`), then 3 (the register does not
+exist).
+
 An error latches only from `cmderr == 0`; while `cmderr ≠ 0` no new command is acted
 on (clear via W1C). A **read** captures its result into `data0` only on a non-faulting
 access. A **write** takes its data from `data0`.
@@ -338,8 +345,8 @@ access. A **write** takes its data from `data0`.
 **Register-file streaming (`aarpostincrement` + `abstractauto`).** When a command sets
 `aarpostincrement`, the effective `regno` increments by 1 after each **successful**
 transfer (`transfer=0` no-ops and faulting accesses do not increment; the 16-bit
-`regno` wraps, and running off a valid range simply yields an eventually-invalid
-`regno` reported via `cmderr`). Paired with `abstractauto.autoexecdata0` (which re-runs
+`regno` wraps, and running off a valid range simply ends on an invalid `regno`, which
+`cmderr` reports). Paired with `abstractauto.autoexecdata0` (which re-runs
 the last command on every `data0` access), this **streams consecutive registers with
 one command write + N `data0` accesses** instead of N command/`data0` pairs — e.g. read
 `x0` with `aarpostincrement=1`, set `autoexecdata0`, then read `data0` 32 times to dump
@@ -353,7 +360,7 @@ carries block **memory** transfers.)
 
 ### System Bus Access (sbcs 0x38 / sbaddress0 0x39 / sbdata0 0x3c)
 
-A single-transfer AHB-Lite master (`arv_debug_sba.v`) that **shares the core's data
+SBA is a single-transfer AHB-Lite manager (`arv_debug_sba.v`) that **shares the core's data
 AHB port** and **arbitrates** for it at the `arvern` top level, so it is serviced with
 the hart **halted or running**. Debugger transfers are tagged `data_hmaster_o = 1` so
 the SoC can memory-protect them per region; `integration_guide.md` §10.3 covers how to
@@ -363,7 +370,7 @@ carry that tag through the bundled interconnect as an HMASTER bit.
 1) until it is granted a cycle in which the load/store unit is not issuing an address
 phase and the bus is ready; any hart data phase still in flight retires on that same
 edge. The engine then owns the port for its whole address+data phase while the LSU is
-held off with a wait state — the same path the pipeline already takes for a slow slave.
+held off with a wait state — the same path the pipeline already takes for a slow subordinate.
 A hart transfer is never retracted, so no AHB output carries a combinational term from
 the arbiter. Consequences worth knowing:
 
@@ -374,12 +381,12 @@ the arbiter. Consequences worth knowing:
 - An SBA bus error is reported in `sberror` only. It cannot reach the hart as a
   data-bus-error RNMI or any other trap, and SBA read data cannot reach the hart's
   register file: the LSU sees `HREADY`/`HRESP` masked for the whole time the SBA
-  master owns the port (regression test `sim/rtl_sim/src/debug_sba_running.s` checks all three on a running hart).
+  manager owns the port (regression test `sim/rtl_sim/src/debug_sba_running.s` checks all three on a running hart).
 - SBA transfers **bypass the hart's PMP checkers** and appear on the data bus as
   M-mode privileged data accesses (`hprot = 4'b0011`, `hsmode = 0`, `hmastlock = 0`);
   `data_hmaster_o = 1` is the only discriminator — route it into the fabric's HMASTER
   if debugger accesses must be protected.
-- If the hart is wedged on a slave that never returns `HREADY`, SBA is blocked too —
+- If the hart is wedged on a subordinate that never returns `HREADY`, SBA is blocked too —
   the shared-port trade-off. `sbbusy` stays 1 and no `sberror` is latched.
 - `hclk_en_o` is held high while `sbbusy` is set, so an access started against a
   WFI-sleeping hart cannot be cut short by SoC clock gating.
@@ -407,7 +414,7 @@ does not set it.
 
 Frozen-hart cores use abstract register access + SBA. Configure
 `riscv set_mem_access sysbus`; no program buffer is required. The debugger reads `hartinfo` at connect and sees `nscratch = 0` /
-no progbuf, consistent with the frozen-hart model. Because the SBA master arbitrates
+no progbuf, consistent with the frozen-hart model. Because the SBA manager arbitrates
 for the data port rather than requiring a halted hart, memory windows and `monitor`
 memory commands also work on a **running** target — no halt is needed first.
 Whole-register-file reads take the `abstractauto` + `aarpostincrement` fast path
@@ -427,15 +434,16 @@ A complete example is the DE0-Nano-SoC board configuration
 
 ## 7. Hart-side Debug CSRs
 
-D-mode-only; an in-hart `csrr`/`csrw` to `0x7B0–0x7B3` raises illegal-instruction
-(they are reached only through the abstract-access debug side-port).
+These CSRs are Debug-Mode-only: an in-hart `csrr`/`csrw` to `0x7B0–0x7B3` raises
+illegal-instruction (they are reached only through the abstract-access debug side-port).
 
 ### dcsr — Debug Control and Status (0x7B0)
 
 | Bits   | Field      | Notes (aRVern) |
 |--------|------------|----------------|
 | 31:28  | debugver   | reads `4` (external debug 1.0) |
-| 27:24  | extcause   | 0 |
+| 27     | —          | 0 (reserved) |
+| 26:24  | extcause   | 0 |
 | 19     | cetrig     | 0 (WARL, Smdbltrp) — a hart in the critical-error state asserts `lockup_o` to the platform and never self-halts into Debug Mode; see [`spec_compliance_notes.md`](spec_compliance_notes.md) |
 | 18     | pelp       | 0 (no Zicfilp) |
 | 17,16  | ebreakvs/vu| 0 (no H-ext) |
@@ -443,14 +451,19 @@ D-mode-only; an in-hart `csrr`/`csrw` to `0x7B0–0x7B3` raises illegal-instruct
 | 13     | ebreaks    | R/W when `SU_MODE_EN=1`, else 0 |
 | 12     | ebreaku    | R/W when `SU_MODE_EN=1`, else 0 |
 | 11     | stepie     | R/W — allow interrupts during single-step (default 0 = masked) |
-| 10     | stopcount  | R/W — freeze `mcycle`/`minstret`/`mhpmcounter*` increments in Debug Mode |
-| 9      | stoptime   | R/W — drive `dbg_stoptime_o` = (Debug Mode & stoptime) so the SoC freezes `mtime` |
+| 10     | stopcount  | R/W, reset 1 — freeze `mcycle`/`minstret`/`mhpmcounter*` increments in Debug Mode |
+| 9      | stoptime   | R/W, reset 1 — drive `dbg_stoptime_o` = (Debug Mode & stoptime) so the SoC freezes `mtime` |
 | 8:6    | cause      | R — reason for Debug-Mode entry (below) |
 | 5      | v          | 0 (no H-ext) |
 | 4      | mprven     | WARL, ties 0 (frozen-hart memory access is via SBA, not MPRV) |
 | 3      | nmip       | R — NMI pending: the `nmi_i` pin or a data-bus-error RNMI |
 | 2      | step       | R/W — single-step enable |
 | 1:0    | prv        | WARL — privilege before/at entry (0=U, 1=S, 3=M). `3` is always legal; `0`/`1` are legal only when `SU_MODE_EN=1`; an illegal write (including `2`) stores `3`. |
+
+Both freeze bits reset to 1, so a plain halt from a debugger that never writes
+`dcsr` freezes the counters and `mtime`. A debugger that wants them to run on
+while halted clears the bits (in OpenOCD, `reg dcsr` with bits 10 and 9 clear), and
+clears them again after every hart reset.
 
 **cause[8:6]:** 1 = ebreak · 2 = trigger · 3 = haltreq · 4 = step · 5 = resethaltreq.
 Priority (highest→lowest): **resethaltreq(5) > haltreq(3) > trigger(2) > ebreak(1) >
@@ -471,7 +484,7 @@ asserted) can be halted; `dpc` names the instruction it stopped on, and resume r
 the hart to the critical-error state. See [`spec_compliance_notes.md`](spec_compliance_notes.md).
 
 ### dscratch0/1 (0x7B2/0x7B3) — not implemented
-Optional per spec; they exist only for Program-Buffer/debug-ROM scratch, gated by
+They are optional per spec and exist only for Program-Buffer/debug-ROM scratch, gated by
 `hartinfo.nscratch`. aRVern is frozen-hart with **no Program Buffer** and reports
 `hartinfo.nscratch = 0`, so a conformant debugger never accesses them. An abstract
 access to `0x7B2`/`0x7B3` fails with `cmderr = 3` (the register does not exist,
@@ -484,10 +497,11 @@ Resume is a **DM handshake**: `resumereq` → the hart-side FSM pulses a redirec
 use. `dret` (`0x7B200073`) is therefore **not decoded** — it is only meaningful for the
 program-buffer model aRVern does not implement. Where other aRVern documents say
 "`dret`", they mean this DM resume handshake. The resume applies the Debug 1.0 §4.8
-side effects: `mstatus.MPRV` is cleared when `dcsr.prv < M`, `mstatus.MDT` when
+side effects: `mstatus.MPRV` is cleared when `dcsr.prv < M`, `mstatush.MDT` when
 `dcsr.prv ≠ M`, and `sstatus.SDT` when `dcsr.prv = U`. Conversely, a halt *entry*
-(haltreq, step re-halt, trigger) is deferred while an older EX/WB fault is still being
-classified or a Zcmp `cm.popret` return is in flight, so the exception is taken first
+(haltreq, step re-halt, trigger) is deferred while an older EX-stage fault is being latched or a Zcmp/Zcmt
+micro-op sequence is in flight (any `cm.*` sequence, not only the `cm.popret`
+return; a load/store watchpoint is the exception and enters at once), so the exception is taken first
 (the step then halts at the handler) and `dpc` always names an instruction the hart
 would really execute next.
 
@@ -562,7 +576,7 @@ completes** (store does not modify memory; load does not update its destination)
 - `action=1` → Debug Mode, `dcsr.cause=2`, `dpc` = the load/store instruction's PC (an
   EX-stage event: `dpc` captures `ex_pc`).
 - `action=0` → breakpoint exception: `mcause=3`, `mepc` = the load/store PC, **`mtval`
-  = the data address** (the address-misalign analog). Same `tcontrol.mte` gating.
+  = the data address** (the address-misalign analogue). Same `tcontrol.mte` gating.
 - `size` (`tdata1.size` {0=any, 1=8b, 2=16b, 3=32b}) gates by access size. Execute matches
   do not qualify on instruction size: `size` is WARL 0 for an execute-only trigger; on a
   trigger that also has `load`/`store`, `size` qualifies the data access only. A watchpoint
@@ -576,7 +590,8 @@ load/store; other values WARL-coerce to 0. If multiple triggers match in one cyc
 **`hit0` (which trigger fired).** Each trigger has a `tdata1.hit0` status bit (bit 22).
 Hardware **sets** it when *that* trigger fires, whatever its action (Debug Mode entry or
 breakpoint exception);
-software **clears** it by writing `tdata1` with `hit0=0` (the whole-register `dmode`
+software **clears** it by writing `tdata1` with `hit0=0`; a write with `hit0=1` sets
+it, so a tool that writes back a value it read keeps the bit (the whole-register `dmode`
 write-protection still applies, so only the debug path can clear it while `dmode=1`).
 After a halt (or in a breakpoint handler), each trigger's `tdata1[22]` identifies exactly
 which trigger fired — the mcontrol6 status a tool uses to attribute a hit when several
@@ -587,8 +602,8 @@ chained-trigger indicator, and chaining is unsupported).
 implemented — `select` WARL-coerces to 0 (address match). `chain` (multi-trigger
 range) is **WARL-0** — it always reads back 0 (chaining unsupported; each trigger
 evaluates independently).
-Privilege match uses the effective privilege, not the `MPRV`/`MPP`-effective privilege
-for loads/stores (identical when `MPRV=0`).
+Privilege match uses the hart's current privilege mode, also for loads/stores:
+`MPRV`/`MPP` do not change it (identical when `MPRV=0`).
 
 ## References
 - **`arv_dtm` DTM IP** (JTAG, UART, I2C and cJTAG transports; the reference DTM for

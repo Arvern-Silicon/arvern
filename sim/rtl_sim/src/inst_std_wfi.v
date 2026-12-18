@@ -15,6 +15,7 @@
 //   - WFI wakeup with MIE=0 (no trap, just resume)
 //   - MEPC/MCAUSE/MSTATUS verification
 //   - Register preservation
+//   - cache sideband: cache_data_wfi_clean_o high during the sleeps (CACHE_IF_EN)
 //----------------------------------------------------------------------------
 
 `define VERY_LONG_TIMEOUT
@@ -260,5 +261,10 @@ initial
       repeat(20) @(posedge free_clk);
       $display("");
       $display("");
+      // the cache sideband reports the WFI sleeps (cache_data_wfi_clean_o)
+      if (CACHE_IF_EN && (wfi_clean_cyc == 0)) begin
+         $display("ERROR: cache_data_wfi_clean_o never rose across the WFI sleeps");
+         error = error + 1;
+      end
       stimulus_done = 1;
    end

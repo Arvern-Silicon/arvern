@@ -163,7 +163,7 @@ PERSONAS = [
         B_EXTENSION=0, C_EXTENSION=1,
         SU_MODE_EN=0, DEBUG_EN=0, DM_TRIGGER_NR=0, ZICNTR_EN=0, ZIHPM_NR=0, CCSR_EN=0,
         PMP_NR=0,
-        SINGLE_CYCLE_BRANCH=1,
+        SINGLE_CYCLE_BRANCH=1, CACHE_IF_EN=0,
     )),
     # "Classic" — well-balanced MCU baseline: RV32I + full M (single-cycle
     # multiplier, radix-2 divider) + Zbb + Zca + Zicntr, **M-mode only**.
@@ -180,7 +180,7 @@ PERSONAS = [
         B_EXTENSION=1, C_EXTENSION=1,
         SU_MODE_EN=0, DEBUG_EN=0, DM_TRIGGER_NR=0, ZICNTR_EN=1, ZIHPM_NR=0, CCSR_EN=0,
         PMP_NR=0,
-        SINGLE_CYCLE_BRANCH=1,
+        SINGLE_CYCLE_BRANCH=1, CACHE_IF_EN=0,
     )),
     # "Performance" — perf-pure compute target: RV32IM + 1-cycle MUL +
     # fastest divider (radix-8, 12-cycle) + full B (Zbb/Zba/Zbs/Zbc) +
@@ -197,7 +197,7 @@ PERSONAS = [
         B_EXTENSION=4, C_EXTENSION=2,
         SU_MODE_EN=1, DEBUG_EN=0, DM_TRIGGER_NR=0, ZICNTR_EN=1, ZIHPM_NR=0, CCSR_EN=0,
         PMP_NR=4,
-        SINGLE_CYCLE_BRANCH=1,
+        SINGLE_CYCLE_BRANCH=1, CACHE_IF_EN=0,
     )),
     # "Ultra" — feature-complete tape-out target: everything Performance
     # has + full C (Zca/Zcb/Zcmp/Zcmt for code density) and Zihpm for
@@ -215,7 +215,7 @@ PERSONAS = [
         B_EXTENSION=4, C_EXTENSION=4,
         SU_MODE_EN=1, DEBUG_EN=0, DM_TRIGGER_NR=0, ZICNTR_EN=1, ZIHPM_NR=4, CCSR_EN=0,
         PMP_NR=8,
-        SINGLE_CYCLE_BRANCH=1,
+        SINGLE_CYCLE_BRANCH=1, CACHE_IF_EN=0,
     )),
 ]
 

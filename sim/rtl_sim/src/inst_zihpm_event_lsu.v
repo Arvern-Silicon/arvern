@@ -12,8 +12,7 @@
 // Description: ZIHPM EVENT LSU
 //   Verifies the LSU-stall HPM event counter (event selector 0x02).
 //
-//   Checks that mhpmcounter3 >= 4 after executing 4 load-use hazard pairs.
-//   In zero-WS mode each hazard pair causes exactly 1 LSU stall cycle.
+//   Checks that mhpmcounter3 >= 4 after 8 loads, each held in EX by an SRAM wait state.
 //   With SRAM wait states the count is higher — the >= 4 bound is always met.
 //----------------------------------------------------------------------------
 
@@ -33,6 +32,9 @@ initial
 
       @(posedge free_clk);
       @(posedge hresetn);
+      // At least one fixed SRAM wait state: each load is held in EX (an LSU stall)
+      if (s_sram_x_number_ws < 1) s_sram_x_number_ws = 1;
+      s_sram_x_random_ws_en = 1'b0;
 
       // Reset the peripherals
       @(negedge free_clk);
@@ -60,14 +62,14 @@ initial
       //=================================================================
       lsu_count = ahb_bus_system_inst.sram_x_inst.mem[`SPAD(32'h00)];
 
-      $display("  LSU stall count = %0d (after 4 load-use hazard pairs)", lsu_count);
+      $display("  LSU stall count = %0d (after 8 loads with SRAM wait states)", lsu_count);
 
-      // >= 4: hazard stalls guarantee minimum 4; SRAM wait states add more
+      // >= 4: each of the 8 loads waits at least one SRAM wait state
       if (lsu_count >= 32'd4)
-         $display("  PASS  LSU stall count=%0d >= 4 (4 load-use hazard pairs)  %t ns",
+         $display("  PASS  LSU stall count=%0d >= 4 (8 loads with SRAM wait states)  %t ns",
                   lsu_count, $time);
       else begin
-         $display("  ERROR LSU stall count=%0d < 4 (expected >= 4 from 4 load-use hazard pairs)  %t ns",
+         $display("  ERROR LSU stall count=%0d < 4 (expected >= 4 from 8 loads with SRAM wait states)  %t ns",
                   lsu_count, $time);
          error = error + 1;
       end

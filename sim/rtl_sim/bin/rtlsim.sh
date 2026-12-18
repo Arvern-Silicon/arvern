@@ -13,6 +13,35 @@
 # Bash wrapper invoked by runsim.py to call the selected RTL simulator.
 #----------------------------------------------------------------------------
 
+#----------------------------------------------------------------------------
+# Memory guard: the simulator is killed above ARV_SIM_MEM_MB of resident memory
+# (default 4096). A zero-delay loop in the design makes the simulator's event
+# queue grow without bound; this turns it into a failing test instead of an
+# exhausted machine. Ctrl-C still stops the simulation.
+#----------------------------------------------------------------------------
+arv_sim_guard() {
+    local lim_mb=${ARV_SIM_MEM_MB:-4096}
+    "$@" &
+    local pid=$!
+    ( while kill -0 $pid 2>/dev/null; do
+          rss=$(ps -o rss= -p $pid 2>/dev/null | tr -d ' ')
+          if [ -n "$rss" ] && [ "$rss" -gt $(( lim_mb * 1024 )) ]; then
+              kill -9 $pid 2>/dev/null
+              echo "ERROR: simulation killed by the memory guard: $(( rss / 1024 )) MB resident (limit ${lim_mb} MB, ARV_SIM_MEM_MB)"
+              exit 0
+          fi
+          sleep 1
+      done ) &
+    local wd=$!
+    trap "kill -9 $pid $wd 2>/dev/null; exit 130" INT TERM
+    wait $pid
+    local st=$?
+    trap - INT TERM
+    kill $wd 2>/dev/null
+    wait $wd 2>/dev/null
+    return $st
+}
+
 if [ $# -ne 10 ]; then
   echo "ERROR    : wrong number of arguments"
   echo "USAGE    : rtlsim.sh <top module>  <verilog stimulus file> <submit file>   <seed>  <rom-wait-state>  <sram-wait-state>  <periph-wait-state>  <alu_stall>     <AHB-type>  <inst-mode>"
@@ -81,7 +110,7 @@ if [ "${VERILOG_SIMULATOR:-iverilog}" = iverilog ]; then
     then
      	vvp.exe ./simv
     else
-        ./simv
+        arv_sim_guard ./simv
     fi
     sim_status $?
     exit $?
@@ -182,7 +211,7 @@ elif [ "${VERILOG_SIMULATOR}" = verilator ]; then
     # Run the generated executable
     if [ -f obj_dir/V$1 ]; then
         rm -f coverage.dat
-        ./obj_dir/V$1 +verilator+rand+reset+1
+        arv_sim_guard ./obj_dir/V$1 +verilator+rand+reset+1
         rc=$?
         if [ "${SIMULATION_COVERAGE:-0}" = "1" ] && [ -f coverage.dat ]; then
             mkdir -p "${SIMULATION_COV_DATS:-.}"

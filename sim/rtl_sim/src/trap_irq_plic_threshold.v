@@ -60,7 +60,7 @@ initial
       $display(" ====================================================================");
       $display("|                 PHASE 1: PLIC CONFIGURED                           |");
       $display(" ====================================================================");
-      @(probes_cpu.x31==32'h11111111);
+      wait(probes_cpu.x31==32'h11111111);
       repeat(3) @(posedge free_clk);
 
 
@@ -71,7 +71,7 @@ initial
       $display(" ====================================================================");
       $display("|         PHASE 2: priority == threshold (5 == 5) -> NO TRAP         |");
       $display(" ====================================================================");
-      @(probes_cpu.x31==32'h21212121);
+      wait(probes_cpu.x31==32'h21212121);
       repeat(3) @(posedge free_clk);
 
       $display("Asserting plic_irq_src[1] -- threshold gate should mask IRQ...");
@@ -79,7 +79,7 @@ initial
 
       // Firmware delay (~700 cycles) + checks trap_count then advances.
       // We just wait for the advance and confirm we never entered the handler.
-      @(probes_cpu.x31==32'h22222222);
+      wait(probes_cpu.x31==32'h22222222);
       plic_irq_src[1] = 1'b0;
       repeat(5) @(posedge free_clk);
 
@@ -94,12 +94,12 @@ initial
       $display(" ====================================================================");
       $display("|         PHASE 3: priority < threshold  (5 <  7) -> NO TRAP         |");
       $display(" ====================================================================");
-      @(probes_cpu.x31==32'h31313131);
+      wait(probes_cpu.x31==32'h31313131);
       repeat(3) @(posedge free_clk);
 
       plic_irq_src[1] = 1'b1;
 
-      @(probes_cpu.x31==32'h33333333);
+      wait(probes_cpu.x31==32'h33333333);
       plic_irq_src[1] = 1'b0;
       repeat(5) @(posedge free_clk);
 
@@ -118,9 +118,9 @@ initial
       $display(" ====================================================================");
       $display("|         PHASE 4: priority > threshold  (5 >  4) -> TRAP            |");
       $display(" ====================================================================");
-      @(probes_cpu.x31==32'h41414141);
+      wait(probes_cpu.x31==32'h41414141);
 
-      @(probes_cpu.x31==32'h44444444);
+      wait(probes_cpu.x31==32'h44444444);
       repeat(5) @(posedge free_clk);
 
       check_mem_value(`SPAD(32'h00), 32'h00000001);  // trap fired

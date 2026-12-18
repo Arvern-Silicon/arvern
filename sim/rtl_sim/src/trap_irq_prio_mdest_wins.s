@@ -191,14 +191,12 @@ _start:
     mret
 
 s_mode_entry:
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
+    # Both interrupts are taken in this window. The second waits for the
+    # handler's last data access to complete (SRAM wait states), so give it a
+    # bounded delay rather than a few nops; no memory access here.
+    li   a5, 64
+1:  addi a5, a5, -1
+    bnez a5, 1b
 
     li   x31, 0x22222222           # Sync: both interrupts serviced
 

@@ -153,6 +153,7 @@ set CCSR_BANK_DLY       [expr ($CLOCK_PERIOD/100) * 40]
 set CCSR_REG_SEL_DLY    [expr ($CLOCK_PERIOD/100) * 40]
 set CCSR_WDATA_DLY      [expr ($CLOCK_PERIOD/100) * 30]
 set CCSR_WEN_DLY        [expr ($CLOCK_PERIOD/100) * 40]
+set CCSR_REN_DLY        [expr ($CLOCK_PERIOD/100) * 40]
 
 
 set_input_delay $CCSR_RDATA_DLY                  -max -clock "hclk"   [get_ports ccsr_rdata_i]
@@ -170,6 +171,9 @@ set_output_delay 0                               -min -clock "hclk"   [get_ports
 
 set_output_delay $CCSR_WEN_DLY        -add_delay -max -clock "hclk"   [get_ports ccsr_wen_o]
 set_output_delay 0                               -min -clock "hclk"   [get_ports ccsr_wen_o]
+
+set_output_delay $CCSR_REN_DLY        -add_delay -max -clock "hclk"   [get_ports ccsr_ren_o]
+set_output_delay 0                               -min -clock "hclk"   [get_ports ccsr_ren_o]
 
 
 #====================================#
@@ -229,6 +233,37 @@ set_output_delay 0                               -min -clock "hclk"   [get_ports
 
 set_output_delay $DBG_NDMRESET_DLY    -add_delay -max -clock "hclk"   [get_ports dbg_ndmreset_o]
 set_output_delay 0                               -min -clock "hclk"   [get_ports dbg_ndmreset_o]
+
+
+#====================================#
+# CACHE SIDEBAND                     #
+#====================================#
+
+# Inputs (flop-sourced by the cache): wbuf_empty / clean_ack
+set CACHE_IN_DLY        [expr ($CLOCK_PERIOD/100) * 40]
+
+# Outputs (registered in the core): discard / inval / clean_req / wfi_clean
+set CACHE_OUT_DLY       [expr ($CLOCK_PERIOD/100) * 30]
+
+
+set_input_delay $CACHE_IN_DLY                    -max -clock "hclk"   [get_ports cache_data_wbuf_empty_i]
+set_input_delay 0                                -min -clock "hclk"   [get_ports cache_data_wbuf_empty_i]
+
+set_input_delay $CACHE_IN_DLY                    -max -clock "hclk"   [get_ports cache_data_clean_ack_i]
+set_input_delay 0                                -min -clock "hclk"   [get_ports cache_data_clean_ack_i]
+
+
+set_output_delay $CACHE_OUT_DLY       -add_delay -max -clock "hclk"   [get_ports cache_inst_discard_o]
+set_output_delay 0                               -min -clock "hclk"   [get_ports cache_inst_discard_o]
+
+set_output_delay $CACHE_OUT_DLY       -add_delay -max -clock "hclk"   [get_ports cache_inst_inval_o]
+set_output_delay 0                               -min -clock "hclk"   [get_ports cache_inst_inval_o]
+
+set_output_delay $CACHE_OUT_DLY       -add_delay -max -clock "hclk"   [get_ports cache_data_clean_req_o]
+set_output_delay 0                               -min -clock "hclk"   [get_ports cache_data_clean_req_o]
+
+set_output_delay $CACHE_OUT_DLY       -add_delay -max -clock "hclk"   [get_ports cache_data_wfi_clean_o]
+set_output_delay 0                               -min -clock "hclk"   [get_ports cache_data_wfi_clean_o]
 
 
 #=========================#

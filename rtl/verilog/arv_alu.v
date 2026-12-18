@@ -83,19 +83,23 @@ wire                      ex_alu_select;
 
 // Used by shared adder
 wire                      op2_is_2scomp;
-wire               [32:0] operand2_signed;
+wire               [33:0] shared_adder_ci;
 wire               [32:0] shared_adder;
 wire               [31:0] result_add_sub;
 wire               [31:0] result_slt;
 wire               [31:0] result_sltu;
 
-// Used by barrel shifters
+// Used by the shared rotator
 wire                [4:0] shift_amount;
-wire               [31:0] sra_signmask;
+wire                      shift_left;
+wire               [31:0] shift_in;
+wire               [63:0] shift_rot_dbl;
+wire               [31:0] shift_rot;
+wire               [31:0] shift_mask;
+wire               [31:0] shift_lgc;
 wire               [31:0] sra_signfill;
 wire                      sra_enable;
 wire               [31:0] result_sll;
-wire               [31:0] result_srl;
 wire               [31:0] result_srl_sra;
 
 // Used by logical operations
@@ -108,14 +112,13 @@ wire               [31:0] result_xor;
 wire               [31:0] result_andn;
 wire               [31:0] result_orn ;
 wire               [31:0] result_xnor;
-wire               [31:0] result_min;
-wire               [31:0] result_max;
-wire               [31:0] result_minu;
-wire               [31:0] result_maxu;
+wire                      minmax_signed;
+wire                      minmax_max;
+wire                      minmax_lt;
+wire               [31:0] result_minmax;
 wire               [31:0] result_rol;
 wire               [31:0] result_ror;
-wire               [31:0] result_clz;
-wire               [31:0] result_ctz;
+wire               [31:0] result_clz_ctz;
 wire               [31:0] result_cpop;
 wire               [31:0] result_zext_h;
 wire               [31:0] result_rev8;
@@ -124,9 +127,8 @@ wire               [31:0] result_sext_b;
 wire               [31:0] result_sext_h;
 
 // Used by ZBA operations
-wire               [31:0] result_sh1add;
-wire               [31:0] result_sh2add;
-wire               [31:0] result_sh3add;
+wire               [31:0] zba_shifted;
+wire               [31:0] result_shadd;
 
 // Used by ZBS operations
 wire               [31:0] result_bset;
@@ -196,11 +198,10 @@ assign std_operand2    = (ex_operand2_i & {32{std_mode_en | zbb_mode_en | zba_zb
 // sign information when ex_alu_select=1 forces the 2's-complement subtract here.
 assign op2_is_2scomp   = (ex_alu_select & (std_mode_en | zbb_mode_en));
 
-// Build the 2's complement if the substraction is enabled
-assign operand2_signed = {1'b0, ({32{op2_is_2scomp}} ^ std_operand2)} + {{32{1'b0}}, op2_is_2scomp};
-
-// Shared adder
-assign shared_adder    = {1'b0, std_operand1} + operand2_signed;
+// Shared adder; the 2's complement +1 of a subtraction enters as the carry-in (bit 0)
+assign shared_adder_ci = {1'b0, std_operand1, 1'b1} + {1'b0, ({32{op2_is_2scomp}} ^ std_operand2), op2_is_2scomp};
+assign shared_adder    = shared_adder_ci[33:1];
+wire   shared_adder_ci_unused = shared_adder_ci[0];
 
 // Build the results
 assign result_add_sub  = shared_adder[31:0];
@@ -211,19 +212,37 @@ assign result_sltu     = {31'b0, ~shared_adder[32] & (std_mode_en | zbb_mode_en)
 // 2. SHIFTS (SLL, SRL, SRA)
 //-----------------------------------------------------------
 
+// One right rotator serves every shift, rotate and BEXT. A left operation rotates the
+// bit-reversed operand and reads the result reversed: rotl(x,s) = rev(rotr(rev(x),s)).
+// The logical shifts clear the wrapped bits with one thermometer mask; for a left shift
+// that mask is applied before the output reversal, where it is the right-shift mask.
+// The ALU control is one-hot within its mode, so the legs never overlap.
+
+function automatic [31:0] bit_reverse;
+  input [31:0] value;
+  integer      i;
+  begin
+    for (i = 0; i < 32; i = i + 1) bit_reverse[i] = value[31-i];
+  end
+endfunction
+
 assign shift_amount    =   std_operand2[4:0];
+assign shift_left      =  (std_mode_en & ex_alu_control[1]) |                                       // SLL
+                          (zbb_mode_en & ZBB_EN[0] & (ex_alu_control[7] | ex_alu_control[9]));      // ROL, CLZ
+assign shift_in        =   shift_left ? bit_reverse(std_operand1) : std_operand1;
 
-// Shifts base
-assign result_sll      =  (std_operand1 << shift_amount);
-assign result_srl      =  (std_operand1 >> shift_amount);
+assign shift_rot_dbl   =  {shift_in, shift_in} >> shift_amount;
+assign shift_rot       =   shift_rot_dbl[31:0];
+wire   [31:0] shift_rot_dbl_unused = shift_rot_dbl[63:32];
+assign shift_mask      =  (32'hFFFFFFFF >> shift_amount);
+assign shift_lgc       =   shift_rot & shift_mask;
 
-// Add missing sign extension mask for arithmetic shift
-assign sra_signmask    = ~(32'hFFFFFFFF >> shift_amount);
-assign sra_signfill    =  ({32{std_operand1[31]}} & sra_signmask);
+assign result_sll      =   bit_reverse(shift_lgc);
 
-// Final arithmetic right shift result
+// Arithmetic right shift: the sign fills the masked-off bits
 assign sra_enable      =   ex_alu_select;
-assign result_srl_sra  = ((sra_signfill & {32{sra_enable}}) | result_srl);
+assign sra_signfill    =  ({32{std_operand1[31] & sra_enable}} & ~shift_mask);
+assign result_srl_sra  =   sra_signfill | shift_lgc;
 
 //-----------------------------------------------------------
 // 3. LOGIC (AND, OR, XOR)
@@ -275,45 +294,22 @@ assign result_xnor     =  ~result_xor;
 //-----------------------------------------------------------
 // Reuse SLT/SLTU comparison results
 
-assign result_min      = result_slt[0]  ? std_operand1 : std_operand2;
-assign result_max      = result_slt[0]  ? std_operand2 : std_operand1;
-assign result_minu     = result_sltu[0] ? std_operand1 : std_operand2;
-assign result_maxu     = result_sltu[0] ? std_operand2 : std_operand1;
+assign minmax_signed   = ex_alu_control[3] | ex_alu_control[5];                // MIN, MAX
+assign minmax_max      = ex_alu_control[5] | ex_alu_control[6];                // MAX, MAXU
+assign minmax_lt       = minmax_signed ? result_slt[0] : result_sltu[0];
+assign result_minmax   = (minmax_lt ^ minmax_max) ? std_operand1 : std_operand2;
 
 //-----------------------------------------------------------
 // 3. ROTATE OPERATIONS (ROL, ROR)
 //-----------------------------------------------------------
-// Reuse SLL/SRL results
-//
-// shift_amount==0 correctness: the unsized literal 32 makes the subtraction 32-bit wide, so
-// `32 - 0 = 32` shifts by >= the operand width, which Verilog defines as 0 -- `result_sll | 0`
-// (resp. `result_srl | 0`) is then the identity. The unsized 32 is load-bearing for this width.
+// The shared rotator, unmasked (ROL reads it reversed)
 
-assign result_rol      = result_sll | (std_operand1 >> (32 - shift_amount));
-assign result_ror      = result_srl | (std_operand1 << (32 - shift_amount));
+assign result_rol      = bit_reverse(shift_rot);
+assign result_ror      = shift_rot;
 
 //-----------------------------------------------------------
 // 4. COUNT OPERATIONS (CLZ, CTZ, CPOP)
 //-----------------------------------------------------------
-
-function automatic [5:0] count_leading_zeros;
-  input [31:0] value;
-  integer      i;
-  reg [5:0]    cnt;
-  reg          found;
-  begin
-    count_leading_zeros = 6'd32;
-    cnt   = 6'd32;
-    found = 1'b0;
-    for (i = 31; i >= 0; i = i - 1) begin
-      cnt = cnt - 6'd1;
-      if (value[i] && !found) begin
-        count_leading_zeros = 6'd31 - cnt;
-        found = 1'b1;
-      end
-    end
-  end
-endfunction
 
 function automatic [5:0] count_trailing_zeros;
   input [31:0] value;
@@ -345,8 +341,8 @@ function automatic [5:0] count_population;
   end
 endfunction
 
-assign result_clz      = {26'b0, count_leading_zeros(std_operand1)};
-assign result_ctz      = {26'b0, count_trailing_zeros(std_operand1)};
+// CLZ counts the trailing zeros of the reversed operand, which the rotator input already holds
+assign result_clz_ctz  = {26'b0, count_trailing_zeros(shift_in)};
 assign result_cpop     = {26'b0, count_population(std_operand1)};
 
 //-----------------------------------------------------------
@@ -368,14 +364,10 @@ assign result_orc_b    = {{8{|std_operand1[31:24]}}, {8{|std_operand1[23:16]}},
 assign result_zbb      = ({32{ex_alu_control[0]  & zbb_mode_en &  ZBB_EN[0]             }} & result_andn  ) |  // ANDN
                          ({32{ex_alu_control[1]  & zbb_mode_en &  ZBB_EN[0]             }} & result_orn   ) |  // ORN
                          ({32{ex_alu_control[2]  & zbb_mode_en &  ZBB_EN[0]             }} & result_xnor  ) |  // XNOR
-                         ({32{ex_alu_control[3]  & zbb_mode_en &  ZBB_EN[0]             }} & result_min   ) |  // MIN
-                         ({32{ex_alu_control[4]  & zbb_mode_en &  ZBB_EN[0]             }} & result_minu  ) |  // MINU
-                         ({32{ex_alu_control[5]  & zbb_mode_en &  ZBB_EN[0]             }} & result_max   ) |  // MAX
-                         ({32{ex_alu_control[6]  & zbb_mode_en &  ZBB_EN[0]             }} & result_maxu  ) |  // MAXU
+                         ({32{(|ex_alu_control[6:3]) & zbb_mode_en & ZBB_EN[0]          }} & result_minmax) |  // MIN / MINU / MAX / MAXU
                          ({32{ex_alu_control[7]  & zbb_mode_en &  ZBB_EN[0]             }} & result_rol   ) |  // ROL
                          ({32{ex_alu_control[8]  & zbb_mode_en &  ZBB_EN[0]             }} & result_ror   ) |  // ROR / RORI
-                         ({32{ex_alu_control[9]  & zbb_mode_en &  ZBB_EN[0]             }} & result_clz   ) |  // CLZ
-                         ({32{ex_alu_control[10] & zbb_mode_en &  ZBB_EN[0]             }} & result_ctz   ) |  // CTZ
+                         ({32{(|ex_alu_control[10:9]) & zbb_mode_en & ZBB_EN[0]         }} & result_clz_ctz) | // CLZ / CTZ
                          ({32{ex_alu_control[11] & zbb_mode_en &  ZBB_EN[0]             }} & result_cpop  ) |  // CPOP
                          ({32{ex_alu_control[12] & zbb_mode_en &  ZBB_EN[0]             }} & result_rev8  ) |  // REV8
                          ({32{ex_alu_control[13] & zbb_mode_en &  ZBB_EN[0]             }} & result_orc_b ) |  // ORC.B
@@ -397,17 +389,17 @@ assign result_zbb      = ({32{ex_alu_control[0]  & zbb_mode_en &  ZBB_EN[0]     
 //-----------------------------------------------------------
 // These instructions are useful for array indexing and address calculation
 
-assign result_sh1add   = std_operand2 + (std_operand1 << 1);  // rd = rs2 + (rs1 << 1)
-assign result_sh2add   = std_operand2 + (std_operand1 << 2);  // rd = rs2 + (rs1 << 2)
-assign result_sh3add   = std_operand2 + (std_operand1 << 3);  // rd = rs2 + (rs1 << 3)
+// One adder, rs1 pre-shifted by 1, 2 or 3 (kept apart from the shared adder: no extra level on ADD/SUB)
+assign zba_shifted     = ({32{ex_alu_control[0]}} & {std_operand1[30:0], 1'b0}) |  // rd = rs2 + (rs1 << 1)
+                         ({32{ex_alu_control[1]}} & {std_operand1[29:0], 2'b0}) |  // rd = rs2 + (rs1 << 2)
+                         ({32{ex_alu_control[2]}} & {std_operand1[28:0], 3'b0});   // rd = rs2 + (rs1 << 3)
+assign result_shadd    = std_operand2 + zba_shifted;
 
 //-----------------------------------------------------------
 // 2. RESULT ZBA INSTRUCTIONS
 //-----------------------------------------------------------
 
-assign result_zba      = ({32{ex_alu_control[0] & zba_zbs_mode_en & ZBA_EN[0]}} & result_sh1add) |  // SH1ADD
-                         ({32{ex_alu_control[1] & zba_zbs_mode_en & ZBA_EN[0]}} & result_sh2add) |  // SH2ADD
-                         ({32{ex_alu_control[2] & zba_zbs_mode_en & ZBA_EN[0]}} & result_sh3add) ;  // SH3ADD
+assign result_zba      = ({32{(|ex_alu_control[2:0]) & zba_zbs_mode_en & ZBA_EN[0]}} & result_shadd);  // SH1ADD / SH2ADD / SH3ADD
 
 
 //////======================================================================================================================//////
@@ -431,7 +423,7 @@ assign bit_mask        = (32'h00000001 << bit_index);       // Create mask with 
 assign result_bset     = std_operand1 |  bit_mask;          // Set bit at position
 assign result_bclr     = std_operand1 & ~bit_mask;          // Clear bit at position
 assign result_binv     = std_operand1 ^  bit_mask;          // Invert bit at position
-assign result_bext     = {31'b0, std_operand1[bit_index]};  // Extract bit at position
+assign result_bext     = {31'b0, shift_lgc[0]};             // Extract bit at position (rotator, right)
 
 //-----------------------------------------------------------
 // 2. RESULT ZBS INSTRUCTIONS
@@ -622,14 +614,10 @@ generate
         wire [31:0] result_andn_unused    = result_andn;
         wire [31:0] result_orn_unused     = result_orn;
         wire [31:0] result_xnor_unused    = result_xnor;
-        wire [31:0] result_min_unused     = result_min;
-        wire [31:0] result_max_unused     = result_max;
-        wire [31:0] result_minu_unused    = result_minu;
-        wire [31:0] result_maxu_unused    = result_maxu;
+        wire [31:0] result_minmax_unused  = result_minmax;
         wire [31:0] result_rol_unused     = result_rol;
         wire [31:0] result_ror_unused     = result_ror;
-        wire [31:0] result_clz_unused     = result_clz;
-        wire [31:0] result_ctz_unused     = result_ctz;
+        wire [31:0] result_clz_ctz_unused = result_clz_ctz;
         wire [31:0] result_cpop_unused    = result_cpop;
         wire [31:0] result_rev8_unused    = result_rev8;
         wire [31:0] result_orc_b_unused   = result_orc_b;
@@ -642,9 +630,7 @@ generate
     end
 
     if (ZBA_EN[0] == 1'b0) begin : gen_zba_results_unused
-        wire [31:0] result_sh1add_unused  = result_sh1add;
-        wire [31:0] result_sh2add_unused  = result_sh2add;
-        wire [31:0] result_sh3add_unused  = result_sh3add;
+        wire [31:0] result_shadd_unused   = result_shadd;
     end
 
     if (ZBS_EN[0] == 1'b0) begin : gen_zbs_results_unused

@@ -24,7 +24,7 @@ CAPI=2:
 #   fusesoc run --target=lint --setup arvern:cpu:arvern
 # ----------------------------------------------------------------------------
 
-name: arvern:cpu:arvern:1.0.1
+name: arvern:cpu:arvern:1.1.0
 description: "arvern RV32I/E CPU core (M, B, C extensions; S/M/U privilege; Smrnmi NMI; Zicntr/Zihpm counters; RISC-V Debug 1.0 external debug)."
 
 filesets:
@@ -44,6 +44,8 @@ filesets:
       - rtl/verilog/arv_csr_ids.v
       - rtl/verilog/arv_csr_traps.v
       - rtl/verilog/arv_csr_debug.v
+      - rtl/verilog/arv_csr_pmp.v
+      - rtl/verilog/arv_pmp_check.v
       - rtl/verilog/arv_debug_trigger.v
       - rtl/verilog/arv_debug_dm.v
       - rtl/verilog/arv_debug_sba.v

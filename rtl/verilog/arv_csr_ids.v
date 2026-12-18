@@ -50,6 +50,7 @@ parameter          [23:0] RTL_VERSION         = 24'h000000;   // {major[7:0], mi
 parameter           [2:0] C_EXT_LEVEL         =  3'd0;        // C_EXTENSION level 0-4 (marv_cfg)
 parameter           [2:0] B_EXT_LEVEL         =  3'd0;        // B_EXTENSION level 0-4 (marv_cfg)
 parameter           [1:0] PMP_NR_FIELD        =  2'd0;        // 0=none, 1=4, 2=8, 3=16 entries (marv_cfg[7:6])
+parameter                 CACHE_IF_EN         =  1'b0;        // Cache sideband present (marv_cfg[28])
 
 localparam          [3:0] ZIHPM_NR_FIELD      = (ZIHPM_NR > 4'd8) ? 4'd8 : ZIHPM_NR;
 localparam          [3:0] DM_TRIGGER_NR_FIELD = DEBUG_EN ? ((DM_TRIGGER_NR > 4'd8) ? 4'd8 : DM_TRIGGER_NR) : 4'd0;
@@ -111,7 +112,8 @@ assign                    mimpid         =  {RTL_VERSION,               // [31: 
 // Build-configuration discovery register (custom, 0xFFF). One semantic owner per nibble, so a
 // hex dump decodes by eye. Reserved bits sit ABOVE the field they extend, so a field widens
 // upward and every published encoding keeps its bit position.
-assign                    marv_cfg_o     =  {4'b0000,                   // [31:28] : reserved
+assign                    marv_cfg_o     =  {3'b000,                    // [31:29] : reserved
+                                             CACHE_IF_EN,               // [28]    : cache sideband
                                              1'b0,                      // [27]    : reserved (C growth)
                                              C_EXT_LEVEL,               // [26:24] : 0=none,1=Zca,2=+Zcb,3=+Zcmp,4=+Zcmt
                                              1'b0,                      // [23]    : reserved (B growth)

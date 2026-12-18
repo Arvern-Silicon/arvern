@@ -46,6 +46,7 @@ typedef struct {
     bool     debug;             /* external debug (Debug Module)                        */
     uint8_t  dm_triggers;       /* Sdtrig triggers                                      */
     bool     ccsr;              /* custom CSR interface                                 */
+    bool     cache_if;          /* cache sideband (I-cache discard/inval, D-side clean) */
 } arv_cpu_info_t;
 
 static inline arv_cpu_info_t arv_cpu_probe(void)
@@ -71,6 +72,7 @@ static inline arv_cpu_info_t arv_cpu_probe(void)
     i.su_mode     = ((c >> 2) & 1u) != 0u;
     i.debug       = ((c >> 1) & 1u) != 0u;
     i.ccsr        = (c & 1u) != 0u;
+    i.cache_if    = ((c >> 28) & 1u) != 0u;
     return i;
 }
 

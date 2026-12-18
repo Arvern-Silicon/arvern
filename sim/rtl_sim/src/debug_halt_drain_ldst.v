@@ -14,7 +14,6 @@
 // halt (see the .s). dmstatus.allhalted is that status.
 //----------------------------------------------------------------------------
 `define VERY_LONG_TIMEOUT
-`define SPAD(byte_off)  ((byte_off)/4)
 
 integer ii, jj, kk, ahb_master, allow_peripheral_accesses;
 integer it, to, glitches;
@@ -69,7 +68,7 @@ initial
          end
       end
 
-      ahb_bus_system_inst.sram_x_inst.mem[`SPAD(32'h0)] = 32'h1;
+      ahb_bus_system_inst.sram_nx_inst.mem[0] = 32'h1;   // stop flag (non-executable SRAM: no cache in front of it)
       @(probes_cpu.x31==32'hdeadbeef);
       $display("INFO:  32 halts, %0d halted-status drops without a resume request", glitches);
       if (glitches != 0) error = error + 1;

@@ -1693,6 +1693,21 @@ def run_all_variants(test_name: str, config: TestConfig, log_dir: Optional[str] 
     if config.is_no_variants(test_name):
         variants = [v for v in variants if not v]        # keep the base variant only
 
+    # The bench cache timing model (ARV_TB_ICACHE / ARV_TB_DCACHE through
+    # SIMULATION_USER_DEFINES), and the real caches (ARV_TB_REAL_CACHE), change the
+    # timing of every memory transfer, so no run under them is a base run:
+    # no_variants tests, and no_cache tests (which compare transfer timings or need
+    # an uncached memory), do not run.
+    user_defines = os.environ.get('SIMULATION_USER_DEFINES', '')
+    if ('ARV_TB_ICACHE' in user_defines or 'ARV_TB_DCACHE' in user_defines or
+        'ARV_TB_REAL_CACHE' in user_defines) and \
+       (config.is_no_variants(test_name) or config.is_no_cache(test_name)):
+        variants = []
+    # The real caches sit behind the ROM / SRAM_X wait-state inserters, which the
+    # fused interconnect bypasses: no -fahb run with them.
+    if 'ARV_TB_REAL_CACHE' in user_defines:
+        variants = [v for v in variants if '-fahb' not in v]
+
     # Every variant filtered away (no_variants / no_rsalu / no_rwsrom / no_fahb meeting
     # an explicit request for exactly that variant). Say so and return NOT-passed rather
     # than falling through the loop, which would report a vacuous pass for a test that

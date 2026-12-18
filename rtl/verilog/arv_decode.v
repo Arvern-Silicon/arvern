@@ -38,12 +38,8 @@ module  arv_decode (
 // INTEGER REGISTER READ DURING DECODE PHASE (FOR ALU & BRANCHES)
     input  wire    [31:0] id_reg_src1_rdata_w_fwd_i,
     input  wire    [31:0] id_reg_src2_rdata_w_fwd_i,
-    input  wire    [31:0] id_branch_rs1_rdata_w_fwd_i,
-    input  wire    [31:0] id_branch_rs2_rdata_w_fwd_i,
     output wire     [4:0] id_reg_src1_sel_o,
     output wire     [4:0] id_reg_src2_sel_o,
-    output wire     [4:0] id_branch_rs1_fast_sel_o,
-    output wire     [4:0] id_branch_rs2_fast_sel_o,
 
 // JALR SHADOW REGISTER
     input  wire    [31:0] id_jalr_shadow_rdata_i,
@@ -51,8 +47,8 @@ module  arv_decode (
     output wire           id_opcode_jalr_o,
     output wire           ex_uop_ret_branch_o,
 
-// INTEGER REGISTER READ DURING EXECUTION PHASE (FOR LOAD-STORE)
-    output wire     [4:0] ex_reg_src1_sel_o,
+// LOAD-STORE OPERANDS DURING EXECUTION PHASE
+    output wire    [31:0] ex_ldst_base_o,
     output wire     [4:0] ex_reg_src2_sel_o,
 
 // INTEGER REGISTER WRITE
@@ -129,7 +125,13 @@ module  arv_decode (
     output wire           id_inst_retired_o,
 
 // HPM PIPELINE EVENTS
-    output wire     [7:0] id_hpm_events_o
+    output wire     [7:0] id_hpm_events_o,
+
+// CACHE SIDEBAND (CACHE_IF_EN)
+    input  wire           cache_data_wbuf_empty_i,   // 1: no buffered write outside the core (FENCE.I and write-ordering FENCE wait for it)
+    output wire           cache_data_clean_req_o,    // registered level: FENCE.I asks the data side to write back its dirty lines (four-phase)
+    input  wire           cache_data_clean_ack_i,    // 1: clean done, held until the request drops
+    output wire           cache_inst_inval_o         // registered one-cycle pulse: invalidate the instruction cache
 
 );
 
@@ -154,6 +156,7 @@ parameter                 TRIGGER_EN   =  1'b0;      // Sdtrig present: gates th
 //--------------------------------------------------------------------------------------------------------------
 parameter                 SU_MODE_EN   =  1'b1;      // S+U privilege modes (0=M-only; 1=M+S+U)
 parameter                 ZIHPM_NR     =  0;         // Zihpm: number of HPM counters (0-8)
+parameter                 CACHE_IF_EN  =  1'b0;      // Cache sideband: FENCE.I / write-ordering FENCE wait for cache_data_wbuf_empty_i; FENCE.I pulses cache_inst_inval_o
 //=================================================================================================================
 
 // Derived parameter: any C extension enabled (Zca, Zcb, or Zcmp)
@@ -870,14 +873,6 @@ arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_ex_alu_busy (
 assign       id_reg_src1_sel_o        = id_reg_src1_sel;
 assign       id_reg_src2_sel_o        = id_reg_src2_sel;
 
-// Fast branch rs1/rs2 selects - 2-way mux using only instruction[1] as select.
-// instruction[1]=1 -> standard 32-bit instruction: rs1=inst[19:15], rs2=inst[24:20].
-// instruction[1]=0 -> compressed quadrant 1:       rs1={2'b01,inst[9:7]}, rs2=x0 (C.BEQZ/BNEZ compare against 0).
-assign       id_branch_rs1_fast_sel_o = id_instruction_i[1] ?         id_instruction_i[19:15] :
-                                                              {2'b01, id_instruction_i[ 9: 7]};
-
-assign       id_branch_rs2_fast_sel_o = id_instruction_i[1] ?         id_instruction_i[24:20] :
-                                                                5'd0                    ;
 
 
 //////======================================================================================================================//////
@@ -904,9 +899,15 @@ wire         ex_ldst_busy            = |ex_ldst_control_o[1:0];
 wire         ex_load_busy            =  ex_ldst_control_o[1];
 
 
-// Integer Registers are read during the Execution phase
-assign       ex_reg_src1_sel_o       = {5{ex_ldst_busy}}  & ex_operand1_o[4:0];
-assign       ex_reg_src2_sel_o       = {5{ex_ldst_busy}}  & ex_operand1_o[9:5];
+// The base register is read (with forwarding) in ID into ex_operand1; the store data is
+// read from the register file in EX through the rs2 select kept here.
+wire   [4:0] ex_ldst_rs2_sel;
+arv_dff #(.WIDTH(5), .ARST_EN(ARST_EN)) u_ex_ldst_rs2_sel (
+                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(id_dispatch),
+                                      .d_i({5{id_ldst_active}} & id_reg_src2_sel), .q_o(ex_ldst_rs2_sel));
+
+assign       ex_ldst_base_o          = {32{ex_ldst_busy}} & ex_operand1_o;
+assign       ex_reg_src2_sel_o       = {5{ex_ldst_busy}}  & ex_ldst_rs2_sel;
 
 // FENCE instruction detection (MISCMEM with funct3=000)
 // If a fence is detected, we stall the instruction until the Load-Store unit is not busy
@@ -1145,8 +1146,9 @@ wire  [31:0] ex_operand1_nxt       = (id_alu_active | id_c_cm_jalt) ?
                                        id_csr_active ?
                                           (!id_funct3[2]                       ?  id_reg_src1_rdata_w_fwd_i :
                                                                                  {22'h000000, 5'h00,           id_reg_src1_sel}) : // CSR immediate value
-                                       id_ldst_active ? {22'h000000, id_reg_src2_sel, id_reg_src1_sel} : // SRC1/2 selects for load-store EX phase
+                                       id_ldst_active ?  id_reg_src1_rdata_w_fwd_i : // load/store base
                                        id_uop_active  ?  id_reg_src1_rdata_w_fwd_i :
+                                       id_opcode_branch ? id_reg_src1_rdata_w_fwd_i : // branch compare operand (resolved the cycle after dispatch)
                                                          32'h00000000;
 arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_ex_operand1 (
                    .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(ex_operand1_en), .d_i(ex_operand1_nxt), .q_o(ex_operand1_o));
@@ -1161,6 +1163,7 @@ wire  [31:0] ex_operand2_nxt       = (id_alu_active | id_c_cm_jalt) ?
                                        id_ldst_active ?  id_operand_immediate :
                                        id_csr_active  ?  id_operand_immediate :
                                        id_uop_active  ? (id_uop_pushpop ? {25'h0000000, id_uop_sp_adj} : id_reg_src2_rdata_w_fwd_i) :
+                                       id_opcode_branch ? ({32{id_use_std_path}} & id_reg_src2_rdata_w_fwd_i) :   // C.BEQZ/C.BNEZ compare against 0
                                                          32'h00000000;
 arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_ex_operand2 (
                    .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(ex_operand2_en), .d_i(ex_operand2_nxt), .q_o(ex_operand2_o));
@@ -1236,7 +1239,7 @@ wire         fetch_stall_from_debug_fast;
 wire         id_jalr_stall_rs1_wo_fwd;
 wire         id_jalr_shadow_valid_fast;
 wire         id_br_stall_w_fwd;
-wire         id_branch_taken;
+wire         ex_branch_taken;
 
 //-----------------------------------------------------------------------------
 // 1. Branch detection & cancel
@@ -1262,24 +1265,17 @@ assign       id_branch_detect_o      =  ex_uop_has_branch ?
 // Branch cancel: registered signal, asserted 1 cycle after id_branch_detect_o
 // when the conditional branch was speculatively taken but the condition is NOT met.
 // Never cancel a trap redirect.
-wire         id_branch_taken_reg;
 wire         id_branch_dispatch_reg;
 
-// INVARIANT: id_branch_taken_reg is captured UNCONDITIONALLY (no enable) -- it
-// just tracks last-cycle id_branch_taken, so it holds a meaningful value only
-// for one cycle after an actual speculative branch. That is safe ONLY because
-// id_branch_cancel_o below qualifies it with id_branch_dispatch_reg, which IS
-// gated (request & opcode_valid & opcode_branch & ~trap_branch_detect). A stray
-// id_branch_taken_reg value in a non-branch / trap cycle therefore cannot raise
-// a spurious cancel. Preserve the dispatch qualifier if you add an enable here.
-arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_id_branch_taken (
-                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(id_branch_taken), .q_o(id_branch_taken_reg));
+// The direction is computed the cycle after dispatch from the operand flops (ex_branch_taken,
+// section 5). Those flops hold the branch operands only in that cycle, which is the only
+// cycle id_branch_dispatch_reg qualifies.
 
 wire         id_branch_dispatch_nxt = (id_dispatch & id_opcode_valid & id_opcode_branch & ~trap_branch_detect_i);
 arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_id_branch_dispatch (
                          .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(id_branch_dispatch_nxt), .q_o(id_branch_dispatch_reg));
 
-assign       id_branch_cancel_o     = (id_branch_dispatch_reg & ~id_branch_taken_reg);
+assign       id_branch_cancel_o     = (id_branch_dispatch_reg & ~ex_branch_taken);
 
 
 //-----------------------------------------------------------------------------
@@ -1395,6 +1391,43 @@ assign       id_branch_target_o      = ({32{bt_s_jalr0  }} & id_bt_jalr_0  ) |
 // discarding the stale AHB address via the existing ignore_incoming / ~branch_target_fetched mechanism.
 wire         id_slow_fence_i         = id_instruction_request_o & id_instruction_valid_i & id_opcode_fence_i & ~id_bt_hi;
 
+// Cache sideband. FENCE.I (and a write-ordering FENCE, below) completes only once the
+// D-side holds no buffered write (cache_data_wbuf_empty_i, flop-sourced in the SoC).
+// FENCE.I first runs the four-phase clean handshake: the request rises once every
+// older load/store is done and the ack is low, drops when the ack is seen, and the
+// done flag holds the FENCE.I's own wait open (fencei_wbuf_ok) until it leaves ID.
+// The invalidate pulse is registered, one cycle after the redirect, and arv_fetch
+// holds the refetch for that cycle so the refetch address phase sees the
+// invalidated cache.
+wire         wbuf_empty;
+wire         fencei_wbuf_ok;
+generate
+if (CACHE_IF_EN) begin : g_cache_if
+    wire     fencei_in_id   = id_instruction_valid_i & id_opcode_fence_i;
+    wire     fencei_lsu_idle= wb_ldst_ready_i & ~wb_load_busy_i;
+    wire     clean_req;
+    wire     clean_done;
+    wire     clean_req_nxt  = fencei_in_id & ~clean_done & (clean_req ? ~cache_data_clean_ack_i :
+                                                                    (fencei_lsu_idle & ~cache_data_clean_ack_i));
+    wire     clean_done_nxt = fencei_in_id & ~id_slow_fence_i & (clean_done | (clean_req & cache_data_clean_ack_i));
+    arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_clean_req (
+                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(clean_req_nxt),  .q_o(clean_req));
+    arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_clean_done (
+                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(clean_done_nxt), .q_o(clean_done));
+    assign cache_data_clean_req_o = clean_req;
+    assign wbuf_empty         = cache_data_wbuf_empty_i;
+    assign fencei_wbuf_ok     = cache_data_wbuf_empty_i & clean_done;
+    arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_cache_inst_inval (
+                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(id_slow_fence_i), .q_o(cache_inst_inval_o));
+end else begin : g_no_cache_if
+    assign wbuf_empty         = 1'b1;
+    assign fencei_wbuf_ok     = 1'b1;
+    assign cache_inst_inval_o = 1'b0;
+    assign cache_data_clean_req_o = 1'b0;
+    wire   wbuf_empty_unused  = cache_data_wbuf_empty_i | cache_data_clean_ack_i;
+end
+endgenerate
+
 // PMP CSR access (pmpcfg*/pmpaddr* 0x3A0-0x3EF, mseccfg/mseccfgh 0x747/0x757)
 // redirects fetch to the next instruction, FENCE.I-style: the prefetch buffer is
 // discarded so nothing checked against a superseded PMP configuration can issue.
@@ -1508,21 +1541,47 @@ assign       ex_uop_take_branch_o    = (id_dispatch & ex_uop_has_branch & ~ex_uo
 
 //-----------------------------------------------------------------------------
 // 5. Conditional branch taken/not-taken evaluation
-//    The three primitive comparisons (equal, signed less-than, unsigned less-than)
-//    are computed in parallel to optimize timing.
+//    A branch dispatches as taken; its operands (read with forwarding in ID) and funct3 are
+//    captured at dispatch and the direction is resolved the next cycle, from flops. The
+//    three primitive comparisons (equal, signed less-than, unsigned less-than) are computed
+//    in parallel.
 //-----------------------------------------------------------------------------
 
-wire         id_branch_eq            = (id_branch_rs1_rdata_w_fwd_i    == id_branch_rs2_rdata_w_fwd_i);
-wire         id_branch_ltu           = (id_branch_rs1_rdata_w_fwd_i     < id_branch_rs2_rdata_w_fwd_i);
-wire         id_branch_lt            = (id_branch_rs1_rdata_w_fwd_i[31] ^ id_branch_rs2_rdata_w_fwd_i[31]) ? id_branch_rs1_rdata_w_fwd_i[31] : id_branch_ltu;
+wire   [2:0] ex_branch_funct3;
+arv_dff #(.WIDTH(3), .ARST_EN(ARST_EN)) u_ex_branch_funct3 (
+                      .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(id_dispatch), .d_i(id_funct3_br), .q_o(ex_branch_funct3));
 
-wire         id_branch_cmp_sel       = (id_funct3_br[2:1] == 2'b10) ? id_branch_lt  :
-                                       (id_funct3_br[2:1] == 2'b11) ? id_branch_ltu :
-                                                                      id_branch_eq  ;
+// (equal and unsigned less-than from one tree: per 4-bit slice, then pairs of slices, the upper one deciding
+// unless equal -- log depth where a 32-bit `<` synthesizes as a ripple)
+wire   [7:0] ex_br_l0, ex_br_e0;
+wire   [3:0] ex_br_l1, ex_br_e1;
+wire   [1:0] ex_br_l2, ex_br_e2;
+genvar       gbc;
+generate
+    for (gbc = 0; gbc < 8; gbc = gbc + 1) begin : g_br_cmp0
+        assign ex_br_l0[gbc] = (ex_operand1_o[gbc*4 +: 4] <  ex_operand2_o[gbc*4 +: 4]);
+        assign ex_br_e0[gbc] = (ex_operand1_o[gbc*4 +: 4] == ex_operand2_o[gbc*4 +: 4]);
+    end
+    for (gbc = 0; gbc < 4; gbc = gbc + 1) begin : g_br_cmp1
+        assign ex_br_l1[gbc] = ex_br_l0[2*gbc+1] | (ex_br_e0[2*gbc+1] & ex_br_l0[2*gbc]);
+        assign ex_br_e1[gbc] = ex_br_e0[2*gbc+1] &  ex_br_e0[2*gbc];
+    end
+    for (gbc = 0; gbc < 2; gbc = gbc + 1) begin : g_br_cmp2
+        assign ex_br_l2[gbc] = ex_br_l1[2*gbc+1] | (ex_br_e1[2*gbc+1] & ex_br_l1[2*gbc]);
+        assign ex_br_e2[gbc] = ex_br_e1[2*gbc+1] &  ex_br_e1[2*gbc];
+    end
+endgenerate
+wire         ex_branch_eq            = ex_br_e2[1] & ex_br_e2[0];
+wire         ex_branch_ltu           = ex_br_l2[1] | (ex_br_e2[1] & ex_br_l2[0]);
+wire         ex_branch_lt            = (ex_operand1_o[31] ^ ex_operand2_o[31]) ? ex_operand1_o[31] : ex_branch_ltu;
 
-wire         id_branch_funct3_ok     = (id_funct3_br[2] | ~id_funct3_br[1]);
+wire         ex_branch_cmp_sel       = (ex_branch_funct3[2:1] == 2'b10) ? ex_branch_lt  :
+                                       (ex_branch_funct3[2:1] == 2'b11) ? ex_branch_ltu :
+                                                                          ex_branch_eq  ;
 
-assign       id_branch_taken         =  id_branch_funct3_ok & (id_branch_cmp_sel ^ id_funct3_br[0]);
+wire         ex_branch_funct3_ok     = (ex_branch_funct3[2] | ~ex_branch_funct3[1]);
+
+assign       ex_branch_taken         =  ex_branch_funct3_ok & (ex_branch_cmp_sel ^ ex_branch_funct3[0]);
 
 
 //////======================================================================================================================//////
@@ -1704,13 +1763,19 @@ wire         fetch_stall_from_branch = (id_opcode_branch  &  id_br_stall_w_fwd  
 wire         fetch_stall_from_opimm  = (id_opcode_opimm   &  id_stall_rs1_w_fwd  );                                    // OP-IMM includes compressed variants (C.ADDI etc.) - must use class-aware stall
 wire         fetch_stall_from_opreg  = (id_opcode_op      &  id_stall_w_fwd      );                                    // OP includes compressed variants (C.ADD etc.) - must use class-aware stall
 wire         fetch_stall_from_csr    = (id_opcode_csr     & (id_std_load_stall_rs1_w_fwd | id_other_stall_rs1_w_fwd)); // CSR has no compressed equivalent: raw bits[19:15] safe
+wire         fetch_stall_from_ldst   = ((id_opcode_load | id_opcode_store) & id_load_stall_rs1_w_fwd);                 // Load/store base (rs1, class-aware) read in ID with forwarding; the EX wait-state leg is fetch_stall_from_ex
 // FENCE argument decoding. pred[27:24]={PI,PO,PR,PW}, succ[23:20]={SI,SO,SR,SW}.
 wire         id_fence_io             =  id_std_instruction[27] | id_std_instruction[26] |   // PI, PO
                                         id_std_instruction[23] | id_std_instruction[22] ;   // SI, SO
 // The fence drains the LSU only for a fence naming I/O.
-// Non-I/O fences, FENCE.TSO and PAUSE cost nothing.
-wire         fetch_stall_from_fence  = (id_opcode_fence   & id_fence_io & (~wb_ldst_ready_i | wb_load_busy_i));
-wire         fetch_stall_from_fence_i= (id_opcode_fence_i &               (~wb_ldst_ready_i | wb_load_busy_i)); // FENCE.I: always -- it orders against the separate instruction bus, where the in-order argument above does not apply
+// With CACHE_IF_EN, a fence with a write predecessor (PW) and a non-empty successor
+// set also waits for the D-side write buffer: buffered stores to cached memory must
+// be visible before a later access reaches a device or another memory. PAUSE
+// (fence w,0) is excluded. Otherwise non-I/O fences, FENCE.TSO and PAUSE cost nothing.
+wire         id_fence_wbuf           =  CACHE_IF_EN & id_std_instruction[24] & (|id_std_instruction[23:20]);
+wire         fetch_stall_from_fence  = (id_opcode_fence   & (((id_fence_io | id_fence_wbuf) & (~wb_ldst_ready_i | wb_load_busy_i))  |
+                                                             ( id_fence_wbuf                &  ~wbuf_empty                       )));
+wire         fetch_stall_from_fence_i= (id_opcode_fence_i &               (~wb_ldst_ready_i |  ~fencei_wbuf_ok | wb_load_busy_i)); // FENCE.I: always -- it orders against the separate instruction bus, where the in-order argument above does not apply
 // PushPop store-data RAW across the uop boundary: uop store data reads the
 // NON-forwarded regfile port and the LSU's hazard_store_rs2 keys on decode's
 // ex_reg_src2_sel_o (forced 5'h00 during uop sequences), so a load's WB write
@@ -1778,8 +1843,7 @@ assign       fetch_stall_from_debug      = (debug_issue_hold_i |
 assign       id_instruction_request_o = ~(fetch_stall_from_ex        |
                                           fetch_stall_from_jalr      |
                                           fetch_stall_from_branch    |
-                                       // id_opcode_load             // no need to stall during ID as RS1 is consumed during EX phase. This case is handled locally in load-store unit
-                                       // id_opcode_store            // no need to stall during ID as RS1 and RS2 are consumed during EX phase. This case is handled locally in load-store unit
+                                          fetch_stall_from_ldst      |  // store data (rs2) is read in EX; a load-to-store-data dependency is looped back in the load-store unit
                                           fetch_stall_from_opimm     |
                                           fetch_stall_from_opreg     |
                                           fetch_stall_from_csr       |
@@ -1859,7 +1923,7 @@ generate
         wire [7:0] id_hpm_events_reg;
         wire [7:0] id_hpm_events_nxt = { id_ldst_active & ~id_load_active,                    // [7] store
                                          id_load_active,                                      // [6] load
-                                         id_branch_taken,                                     // [5] branch taken
+                                         1'b0,                                                // [5] (branch direction: id_hpm_branch below)
                                          id_dispatch & id_opcode_valid & id_opcode_branch,    // [4] branch decision (taken or not taken)
                                         ~ex_csr_ready_i,                                      // [3] CSR stall
                                         ~ex_alu_ready_i,                                      // [2] ALU stall
@@ -1870,8 +1934,14 @@ generate
                             .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(id_hpm_events_nxt), .q_o(id_hpm_events_reg));
 
        assign id_hpm_events_o[7:6] = id_hpm_events_reg[7:6];
-       assign id_hpm_events_o[5]   = id_hpm_events_reg[4] & ~id_hpm_events_reg[5];
-       assign id_hpm_events_o[4]   = id_hpm_events_reg[4] &  id_hpm_events_reg[5];
+       // The direction is known the cycle after the decision event: one more cycle of latency
+       wire [1:0] id_hpm_branch;
+       arv_dff #(.WIDTH(2), .ARST_EN(ARST_EN)) u_id_hpm_branch (
+                            .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1),
+                            .d_i({id_hpm_events_reg[4] & ex_branch_taken, id_hpm_events_reg[4] & ~ex_branch_taken}), .q_o(id_hpm_branch));
+       assign id_hpm_events_o[5]   = id_hpm_branch[0];
+       assign id_hpm_events_o[4]   = id_hpm_branch[1];
+       wire   id_hpm_events_reg5_unused = id_hpm_events_reg[5];
        assign id_hpm_events_o[3:0] = id_hpm_events_reg[3:0];
 
     end else begin : gen_hpm_events_disabled

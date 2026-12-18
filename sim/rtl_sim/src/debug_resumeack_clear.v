@@ -58,7 +58,7 @@ initial
       dmi_write(7'h10, 32'h00000001);
       dm_resume;
 
-      ahb_bus_system_inst.sram_x_inst.mem[`SPAD(32'h0)] = 32'h1;
+      ahb_bus_system_inst.sram_nx_inst.mem[0] = 32'h1;   // mailbox (non-executable SRAM: no cache in front of it)
       @(probes_cpu.x31==32'hdeadbeef);
       repeat(20) @(posedge free_clk);
       stimulus_done = 1;

@@ -59,7 +59,7 @@ initial
       $display("Waiting for the firmware...");
 
       @(probes_cpu.x31==32'h11111111);
-      repeat(3) @(posedge free_clk);
+      repeat(40) @(posedge free_clk);            // posted stores still in their data phase
 
       // Read nmi_handler address from scratchpad[0x14] and drive nmi_vector
       begin : setup_nmi_vector_p1

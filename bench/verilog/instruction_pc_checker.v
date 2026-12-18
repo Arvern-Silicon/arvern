@@ -77,8 +77,10 @@ initial begin
     num_entries_loaded = 0;
     mismatch_count = 0;
 
-    // Note: Memory is implicitly initialized to 'x' or '0' by simulator
-    // We rely on the valid bit (bit 33) to determine if entry is loaded
+    // Clear every entry: the valid bit (bit 33) marks a loaded one, and a
+    // simulator may start memories at all ones (Verilator x-initial)
+    for (i = 0; i < MEM_SIZE; i = i + 1)
+        expected_data[i] = 34'h0;
 
     // Try to load checker data file
     checker_file = $fopen("./checker_data.mem", "r");

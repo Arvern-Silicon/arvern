@@ -22,7 +22,7 @@ main:
     csrsi 0x744, 8                  # mnstatus.NMIE = 1
     csrw  mstatush, x0              # mstatus.MDT   = 0
     li    s0, 0x80000100
-    li    s1, 0x80000000            # 0x00: stop flag, set by the debugger over SBA
+    li    s1, 0x81000000            # stop flag (non-executable SRAM: never cached by the bench), set by the bench
     sw    x0, 0(s1)
     li    t0, 0
     li    x31, 0x11111111

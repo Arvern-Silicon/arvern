@@ -420,6 +420,17 @@ class TestConfig:
             return test_info.get('no_fahb', False)
         return False
 
+    def is_no_cache(self, test_name: str) -> bool:
+        """
+        Check if a test must not run under the bench cache timing model
+        (ARV_TB_ICACHE / ARV_TB_DCACHE in SIMULATION_USER_DEFINES): tests that
+        compare transfer timings with each other, which a cache changes by design.
+        """
+        test_info = self.get_test_info(test_name)
+        if test_info:
+            return test_info.get('no_cache', False)
+        return False
+
     def is_no_variants(self, test_name: str) -> bool:
         """
         Check if a test should skip timing variants (no -all support).

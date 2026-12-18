@@ -80,14 +80,14 @@ padding is `%-Nd` (left-justified) so columns line up visually.
 | 2 | `time(ns)` | `%-12d` | `cycle × CLK_PERIOD_NS`. Convenience field — derivable from `cycle` and the testbench clock period. Default 1 MHz ⇒ 1000 ns per cycle. |
 | 3 | `pc` | `0x%08h` | Program counter of the dispatched instruction. |
 | 4 | `instr` | `0x%08h` | Raw 32-bit instruction word (low 16 bits only meaningful when the instruction is 16-bit compressed — see `sz`). |
-| 5 | `mnemonic` | `%-32s` | Decoded instruction string, left-padded to 32 chars. Contains single spaces. |
+| 5 | `mnemonic` | `%-32s` | Decoded instruction string, left-justified and padded to 32 characters. Contains single spaces. |
 | 6 | `mem` | `%-4s` | Memory direction: `R` (load), `W` (store), or `-` (no memory op). |
 | 7 | `mem_addr` | `0x%08h` / `-` | AHB address driven on the data bus. `-` when no memory op. |
 | 8 | `mem_data` | `0x%08h` / `-` | Raw AHB bus word. Loads show the full 32-bit bus read — see `tgt_reg` (column 9) for the sign/zero-extended byte/half actually written to the register file. For a sub-word store this is the lane-replicated `hwdata` word. |
 | 9 | `tgt_reg` | `%-20s` | Register effect: `x<n>=0x<val>` for loads / ALU writes, `[x<n>]=0x<val>` for the *source* of a store, printed at the store width (2 / 4 / 8 hex digits for SB / SH / SW), or `-` if no register write occurred. |
 | 10 | `sz` | `%-2d` | Instruction size in bytes: `2` for a compressed (Zca/Zcb/Zcmp/Zcmt) instruction, `4` for a standard 32-bit instruction. |
 | 11 | `br` | `%-2s` | Branch outcome: `T` (taken) / `N` (not-taken) for **conditional** branches only; unconditional jumps, including `CM.JT`/`CM.JALT`, print `-`. |
-| 12 | `trap` | `%-9s` | Trap / xRET marker (placement: contract rule 3). `-` if none; else an exception `EXC:IADM` `EXC:IACF` `EXC:ILLI` `EXC:EBRK` `EXC:LDAM` `EXC:LDAF` `EXC:STAM` `EXC:STAF` `EXC:ECALL` (one string for ECALL from any mode) or `EXC:????` for a cause the probe does not name (e.g. the Smdbltrp double-trap cause 16); an interrupt `IRQ:SSW` `IRQ:MSW` `IRQ:STMR` `IRQ:MTMR` `IRQ:SEXT` `IRQ:MEXT` `IRQ:Pnn` (platform, nn = 16..31); `NMI`; or `MRET` / `SRET` / `MNRET` on a privilege return. |
+| 12 | `trap` | `%-9s` | Trap / xRET marker (placement: contract rule 3). `-` if none; else an exception `EXC:IADM` `EXC:IACF` `EXC:ILLI` `EXC:EBRK` `EXC:LDAM` `EXC:LDAF` `EXC:STAM` `EXC:STAF` `EXC:ECALL` (one string for ECALL from any mode) or `EXC:????` for an exception code the probe does not name (10, 12–15: the core raises none of them); an interrupt `IRQ:SSW` `IRQ:MSW` `IRQ:STMR` `IRQ:MTMR` `IRQ:SEXT` `IRQ:MEXT` `IRQ:Pnn` (platform, nn = 16..31); `NMI`; or `MRET` / `SRET` / `MNRET` on a privilege return. An Ssdbltrp double trap (`mcause` = 16) is listed under the cause of the original trap, exception or interrupt: the probe reads the latched cause, before 16 is substituted. |
 | 13 | `priv` | `%-4s` | Privilege mode at dispatch: `M`, `S`, or `U` (`?` for a reserved encoding). |
 
 A row ends at the newline after column 13 or after any trailing
@@ -110,13 +110,14 @@ non-load/store rows and load/store rows.
 | `# kill:NMI` / `# kill:IRQ` | On the handler-entry row (contract rule 3) when the trap aborted a multi-cycle operation (MUL/DIV/UOP) before retirement. | `# kill:IRQ` |
 | `# csr:0x<addr>:=0x<val>` | After any Zicsr instruction (reads included) once its write value has been captured — the value is what the CSR datapath would write, which for a `csrr` equals the current value. | `# csr:0x305:=0x20000040` |
 | `# rs1:x<n>=0x<val>  rs2:x<n>=0x<val>` | The forwarded source value(s) visible in decode at dispatch. `rs1`/`rs2` are omitted when the source is `x0` or the format has no such operand (LUI/AUIPC/JAL/CSR-immediate); `rs2:` carries no leading `#`. | `# rs1:x12=0x0000000c` |
-| `# mepc=0x<val> mcause=0x<val>` | On the handler-entry row of every exception or interrupt (not NMI) — the `mepc` and `mcause` latched at trap entry. | `# mepc=0x20000204 mcause=0x00000005` |
+| `# mepc=0x<val> mcause=0x<val>` | On the handler-entry row of every exception or interrupt (not NMI) — the trap PC and the cause as the probe rebuilds them (`mepc_save_value`, `{interrupt, latched cause}`). They are the values written to `mepc`/`mcause`, or to `sepc`/`scause` for a trap delegated to S. Two cases differ from the CSRs: an Ssdbltrp double trap shows the original cause and interrupt bit (not `mcause` = 16), and an unexpected M-mode trap diverted to the RNMI handler (Smdbltrp) still prints the pair although `mnepc`/`mncause` were written instead. | `# mepc=0x20000204 mcause=0x00000005` |
 
 **Load/store rows** carry only `# mepc=… mcause=…` then `# kill:…`; their
 operands are visible in `mem_addr` / `tgt_reg`, so they never carry rs
 annotations. A load or store that made no bus access (a PMP or alignment
 fault, or squashed by an older one) has `-` in `mem`, `mem_addr`, `mem_data`
-and `tgt_reg`, and the annotation `# no bus access`.
+and `tgt_reg`, and the annotation `# no bus access`. Such a row keeps its trap marker
+in column 12 but carries neither `# mepc=… mcause=…` nor `# kill:…`.
 
 **Whole-line annotations**, each on its own line; consumers skip them under
 contract rule 1:
@@ -133,7 +134,7 @@ Multiple annotations on the same row are separated by two spaces.
 
 ## 4. Example Excerpt
 
-Raw output from a real CoreMark run (Light persona) — boot code,
+Raw output from a real CoreMark run (`light` persona) — boot code,
 unmodified:
 
 ```
@@ -189,9 +190,13 @@ pending GPU commands) unknown to its consumers; a collapsed loop's cycles are
 still the gaps between the surrounding rows.
 
 The trace is written incrementally during simulation and flushed at
-`$finish` — partial traces from `Ctrl+C` runs are valid prefix views. The
-flushed last row uses a reduced format (`tgt_reg` padded `%-15s`, no rs / csr /
-trap annotations), so the final row of a trace can look truncated.
+`$finish` — partial traces from `Ctrl+C` runs are valid prefix views. Up to three rows
+can be flushed (the pending non-load/store instruction, the load/store in its
+data phase, a load/store not yet on the bus). The flushed non-load/store row
+has `-` in `tgt_reg` (padded `%-15s`) and in `trap` (an xRET or handler-entry
+marker is lost) and no rs / csr / mepc annotations; the flushed load/store row
+has its address but `-` in `mem_data`, `tgt_reg` and `trap`. The final rows of
+a trace can therefore look truncated.
 
 ---
 
@@ -208,7 +213,7 @@ trace_<test>_<mode>_<rtl-config>_<toolchain>_<variant>_<timestamp>.log.zst
 Example:
 
 ```
-trace_coremark_comp_m1_c1_b0_mul3_xpacks_O3_nominal_20260601_104010.log.zst
+trace_coremark_comp_m1_c1_b0_mul3_xpacks_O3_nominal_<timestamp>.log.zst
        │       │    │                  │      │   │        │
        │       │    │                  │      │   │        └ YYYYMMDD_HHMMSS
        │       │    │                  │      │   └ wait-state / IRQ variant
@@ -241,7 +246,7 @@ In-tree helpers that already parse this format correctly (two-space split,
 | `sim/rtl_sim/bin/debug/asphalt_perf_diff.py` | Per-instruction cycle delta between two runs whose PC sequence is identical — answers "where do the extra cycles go" when comparing linker layouts, bus topologies, or libc swaps. Complements `asphalt_diff.py`. |
 | `sim/rtl_sim/bin/debug/asphalt_annotate.py` | Fuse the firmware trace with VCD signal values per dispatch cycle. |
 | `sim/rtl_sim/bin/benchmark_trace_tools/preprocess.py` | Reads compressed snapshots, extracts pipeline statistics (IPC, stall causes, branch behaviour) into `.stats.pkl` bundles consumed by `bench_compare` and the Streamlit viewer. |
-| `sim/rtl_sim/bin/benchmark_trace_tools/save_trace.py` | Wrap an `asphalt.log` with RTL-config / build metadata and serialize it to a compact `.log.zst` (zstd) for archival or as a regression baseline. |
+| `sim/rtl_sim/bin/benchmark_trace_tools/save_trace.py` | Wrap an `asphalt.log` with RTL-config / build metadata and serialise it to a compact `.log.zst` (zstd) for archival or as a regression baseline. |
 
 Use these in preference to ad-hoc `grep | awk` pipelines — the Zcmp
 `# <N> mem ops` annotation in particular is easy to mis-handle.
@@ -297,7 +302,7 @@ The core's `DEBUG_EN` is passed straight through as a module parameter
 (`probes_debug #(.DEBUG_EN(DEBUG_EN))`), keeping probe and core in lockstep:
 
 - **Boundary sources (`DMI`, `SBA`)** tap always-present top-level ports
-  (the DMI/APB slave bus and the data-AHB `data_hmaster_o` tag), so they
+  (the DMI APB completer port and the data-AHB `data_hmaster_o` tag), so they
   compile and run in **every** configuration — they are simply silent when
   no debug traffic occurs.
 - **Ground-truth source (`DBG`)** reaches into the hart-side debug logic,

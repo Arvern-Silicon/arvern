@@ -10,7 +10,7 @@
 # Full license text is available in the LICENSE file at the repository root.
 #----------------------------------------------------------------------------
 # Description: IFAULT EXCEPTION (ISOLATED ERRORING WORD, E-2)
-#   REQUIRES the "err_word" testbench extension (see doc/verification_guide.md §6, "err_word hook"):
+#   REQUIRES the "err_word" testbench extension (see doc/verification_guide.md §7, "err_word hook"):
 #   the .v arms a SINGLE bus-erroring instruction word X = 0x8000F004 INSIDE
 #   valid SRAM_X, whose successor X+4 is VALID -- unreachable with the
 #   region-based TB error model (past SRAM_X, X+4 always errors too).

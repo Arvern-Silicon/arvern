@@ -52,7 +52,7 @@ initial
       $display(" ====================================================================");
 
       @(probes_cpu.x31==32'h22222222);
-      repeat(3) @(posedge free_clk);
+      repeat(40) @(posedge free_clk);
 
       $display("");
       $display("--- CSR state captured just before unmasking ---");

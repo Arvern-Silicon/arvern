@@ -86,9 +86,13 @@ initial begin
     $display("|  DEBUG DMI GPR DIV: abstract read of a halting hart with DIV draining|");
     $display(" ====================================================================");
 
-    // Wait for the firmware to be spinning in the divide loop.
+    // Wait for the firmware to be spinning in the divide loop, with the first divide
+    // in flight (x9 still holds the poison until it completes): a halt that lands
+    // before the divide starts (slow memory, a cold instruction cache) would halt
+    // on the divide itself and correctly read the poison.
     @(probes_cpu.x31==32'h11111111);
-    $display("Firmware spinning in divide loop (x31=0x11111111) %t ns", $time);
+    wait (dut.arv_alu_inst.WITH_MULDIV.arv_alu_muldiv_inst.enable_i === 1'b1);
+    $display("Firmware spinning in divide loop (x31=0x11111111, divide in flight) %t ns", $time);
 
     // --- bring the DM out of reset (dmactive=1), clear sticky havereset ---
     dmi_write(DMI_DMCONTROL, DMC_DMACTIVE);

@@ -11,7 +11,7 @@
 //----------------------------------------------------------------------------
 // Description: IFAULT EXCEPTION (ISOLATED ERRORING WORD, E-2)
 //
-//   *** REQUIRES the err_word TB extension -- see doc/verification_guide.md §6 ***
+//   *** REQUIRES the err_word TB extension -- see doc/verification_guide.md §7 ***
 //   (adds err_word_addr / err_word_ws / err_word_en to
 //    bench/verilog/ahb_waitstate_inserter.v; this test cannot compile-run
 //    meaningfully until that patch is applied. Base variant only:

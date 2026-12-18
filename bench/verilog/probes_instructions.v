@@ -1103,7 +1103,7 @@ module probes_instructions #(
     $fdisplay(trace_fd, "#                     # kill:NMI  NMI killed an in-progress muldiv/uop before taking this NMI");
     $fdisplay(trace_fd, "#                     # kill:IRQ  IRQ killed an in-progress muldiv/uop before taking this IRQ");
     $fdisplay(trace_fd, "#                     # N mem ops Zcmp/Zcmt hidden memory operations");
-    $fdisplay(trace_fd, "#                     # csr:0xADDR:=0xVAL  value written to CSR (register variants only)");
+    $fdisplay(trace_fd, "#                     # csr:0xADDR:=0xVAL  value written to CSR (all Zicsr forms)");
     $fdisplay(trace_fd, "#                     # rs1:xN=0xVAL       source register 1 value at dispatch");
     $fdisplay(trace_fd, "#                     rs2:xN=0xVAL        source register 2 value at dispatch");
     $fdisplay(trace_fd, "#                     # mepc=0x... mcause=0x...  trap save state (first instruction of handler only)");

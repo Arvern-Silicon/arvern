@@ -25,6 +25,10 @@ aclint_model.v
 ahb_arbiter.v
 ahb_decoder.v
 ahb_waitstate_inserter.v
+cache_timing_model.v
+cache_front.v
+cache_mem_nat.v
+cache_port_arb.v
 // Shared oscillator model, same copy the arvern-ips IP benches use.
 ../../../arvern-ips/arv_primitives/bench/verilog/osc.v
 rom.v
@@ -68,6 +72,10 @@ tb_arvern.v
 // DTM_TYPE parameter. arv_primitives is shared and deduped by the filelist flattener, so
 // this does not double-define arv_ipdff/arv_synchronizer.
 -f ../../../arvern-ips/arv_dtm/rtl/verilog/filelist.f
+
+// arv_cache (ARV_TB_REAL_CACHE: the real caches in front of ROM / SRAM_X)
+../../../arvern-ips/arv_cache/bench/verilog/arv_cache_ram.v
+-f ../../../arvern-ips/arv_cache/rtl/verilog/filelist.f
 
 
 //=============================================================================

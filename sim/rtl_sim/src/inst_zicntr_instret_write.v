@@ -35,6 +35,11 @@ initial begin
     check_mem_value(`SPAD(32'h0C), 32'h00001003);
     check_mem_value(`SPAD(32'h10), 32'h00000000);
     check_mem_value(`SPAD(32'h14), 32'h00000006);
+    check_mem_value(`SPAD(32'h18), 32'h00002002);
+    check_mem_value(`SPAD(32'h1C), 32'h00000000);
+    check_mem_value(`SPAD(32'h20), 32'h00000004);
+    check_mem_value(`SPAD(32'h24), 32'h00000001);
+    check_mem_value(`SPAD(32'h28), 32'h00000003);
 
     repeat(20) @(posedge free_clk);
     stimulus_done = 1;

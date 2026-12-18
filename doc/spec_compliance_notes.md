@@ -10,9 +10,9 @@
 > [`riscv/riscv-arch-test`](https://github.com/riscv/riscv-arch-test)) on all four published
 > personas — **620 tests, no waivers**.
 >
-> The rest of the document records places where the RISC-V spec is UNSPECIFIED,
-> implementation-defined, or permissive — aRVern's deliberate choices in those regions — and a
-> small set of acknowledged gray-area decisions. **It is not a list of spec violations.** Each
+> The rest of the document records aRVern's deliberate choices where the RISC-V spec is
+> UNSPECIFIED, implementation-defined or permissive, and a small set of acknowledged grey-area
+> decisions. **It is not a list of spec violations.** Each
 > entry opens with its firmware impact, then states the behaviour, the spec basis and where to
 > look — the RTL identifier that encodes the choice and the test that locks it in (an entry
 > without one says so). This document is the authority on accepted deviations: no other
@@ -92,8 +92,8 @@ either — the reference model has no triggers, and upstream excludes those suit
 
 ## Implementation Choices
 
-Entries below are spec-permissible by virtue of being UNSPECIFIED or explicitly
-implementation-defined. aRVern made a deliberate choice; it is not a deviation.
+The entries below are permitted by the spec because the behaviour is UNSPECIFIED or
+explicitly implementation-defined. aRVern makes a deliberate choice; it is not a deviation.
 
 ### Reserved OP / OP-IMM funct7 (and reserved shift imm[11:5]) execute as the nearest defined op
 
@@ -106,8 +106,8 @@ M / Zbb / Zba / Zbs / Zbc ops. A reserved value executes as the `funct3` op (a r
 `funct7` with bit 0 set selects the MUL/DIV mode, `id_alu_mode`, when M is present). The exact
 M encoding traps when M is absent, as do DIV/REM under Zmmul (`id_m_invalid`); a B encoding on
 a build without that sub-extension falls through to the base op. Reserved *major opcodes* and
-reserved *funct3* values (LOAD/STORE 011/110/111, BRANCH 010/011, SYSTEM 100, non-canonical
-SYSTEM 000) do trap — the leniency is confined to `funct7` / `imm[11:5]` and the four code
+reserved *funct3* values (LOAD 011/110/111, STORE 011 and 100–111, BRANCH 010/011, SYSTEM 100,
+non-canonical SYSTEM 000) do trap — the leniency is confined to `funct7` / `imm[11:5]` and the four code
 points of the next entry.
 
 **Spec basis**: Unpriv §2.2 *"The behavior upon decoding a reserved instruction is
@@ -147,15 +147,16 @@ asynchronous bus response is unaddressed because reporting one is itself an impl
 choice (see [Data-bus errors](#data-bus-errors-are-reported-asynchronously-as-a-resumable-nmi)).
 
 **Where to look**: `minstret_undo_o` in `arv_csr_traps.v`; `inst_zicntr_instret_excp`
-asserts the ID/EX classes at delta==1 and the WB class NOT un-retired (delta > 1 — the exact
-value is bus-timing shaped, so the property is asserted, not the number).
+asserts delta == 1 for the ID/EX classes and delta > 1 for the WB class, which is NOT
+un-retired; the exact WB value depends on bus timing, so the test asserts the property, not
+the number.
 
 ### mcycle freezes during WFI sleep (Zicntr)
 
 **Firmware impact**: `mcycle` does not advance while the SoC gates the core clock during WFI;
 set `marv_ctl[3]` (`wfi_clkgate_dis`) to keep it counting.
 
-**Behaviour**: `hclk_en_o` drops when the core enters WFI with both AHB masters drained; the
+**Behaviour**: `hclk_en_o` drops when the core enters WFI with both AHB managers drained; the
 SoC-level clock gate stops every core flop, `mcycle` included, until a wake event re-enables
 `hclk_en_o` combinationally.
 
@@ -197,7 +198,7 @@ normally outside Debug Mode; debugger memory access goes through System Bus Acce
 
 ### dcsr.cetrig hardwired 0 — critical errors always signal the platform (Sdext, DEBUG_EN=1)
 
-**Firmware impact**: a double trap with no RNMI escape asserts `lockup_o` and ceases execution;
+**Firmware impact**: a double trap with no RNMI escape asserts `lockup_o` and stops executing;
 the hart never halts itself into Debug Mode.
 
 **Behaviour**: `cetrig` reads 0 (tied off in `arv_csr_debug.v`); writes of 1 are dropped.
@@ -217,7 +218,7 @@ the instruction the trap stopped on, and resuming returns the hart to the critic
 
 **Behaviour**: debug entry requires `~trap_pending_i`, and the trap that caused the critical
 error cleared it as it was taken, so `debug_req_i` is honoured. `dpc` is loaded from
-`crit_error_pc`, captured sticky at critical-error entry (the value `mepc` would have taken).
+`crit_error_pc`, a sticky copy captured at critical-error entry (the value `mepc` would have taken).
 On resume the sticky critical-error flop still drives `trap_stall_o` and `if_stop_cmd_o`.
 
 **Spec basis**: neither the Priv nor the Debug spec says whether a hart in the critical-error
@@ -241,12 +242,12 @@ code only, without the interrupt bit.
 interrupts alike; every other register, `mtval` included, takes what the trap would have
 written had it gone to M directly. `mtval2` itself is a full MRW 32-bit CSR.
 
-**Spec basis**: Priv §3.1.6.2 mandates the redirect: *"the hart writes registers, except
+**Spec basis**: Priv §12.1.1.5 mandates the redirect: *"the hart writes registers, except
 `mcause` and `mtval2`, with the same information that the unexpected trap would have written if
 it was taken into M-mode. The `mtval2` register is then set to what would be otherwise written
 into the `mcause` register by the unexpected trap. The `mcause` register is set to 16."* The
 `menvcfg` reset value is UNSPECIFIED; DTE=1 mirrors the mandated reset-to-1 of `mstatus.MDT`.
-The interrupt-bit omission is aRVern's deliberate choice against that sentence: `mcause=16`
+Omitting the interrupt bit is aRVern's deliberate departure from that sentence: `mcause=16`
 already marks the event and a handler can tell a doubled interrupt by code range.
 
 **Where to look**: `RST_VAL` of `u_menvcfgh_dte` and the `mtval2_nxt` compose term;
@@ -337,8 +338,9 @@ an action=1 watchpoint on the table entry).
 
 ## Deviations and Caveats
 
-Entries below stretch the spec's intent in ways that match common implementations, or record a
-restartability limit. Documented for transparency rather than because compliance is in question.
+The entries below stretch the spec's intent in ways that match common implementations, or
+record a restartability limit. They are documented for transparency, not because compliance is
+in question.
 
 ### Data-bus errors are reported asynchronously, as a resumable NMI
 
@@ -438,13 +440,15 @@ it, or `any_bank_known` carries an explicit carve-out:
 | 0x100 / 0x140 / 0x180 (S-mode banks) | `SU_MODE_EN = 0` | illegal-instruction |
 | 0x302 `medeleg`, 0x303 `mideleg`, 0x306 `mcounteren`, 0x30A `menvcfg`, 0x31A `menvcfgh` | `SU_MODE_EN = 0` | illegal-instruction (each exists only to serve a lower privilege; `medeleg[5]`/`[7]` are also read-only 0 at `PMP_NR = 0`) |
 | 0x3A0-0x3BF (`pmpcfg*`/`pmpaddr*`), 0x747/0x757 (`mseccfg`) | `PMP_NR = 0` | illegal-instruction |
-| 0xB00/0xB80/0xC00/0xC80 counter windows | `ZICNTR_EN = 0` and `ZIHPM_NR = 0` | illegal-instruction (`rdcycle` traps on `light`). With `ZICNTR_EN = 0` but `ZIHPM_NR > 0` the windows exist for the HPM counters, so `cycle`/`time`/`instret`, `mcycle`/`minstret` and their high halves are holes in a known window: RAZ/WI |
+| 0xB00/0xB80/0xC00/0xC80 counter windows | `ZICNTR_EN = 0` and `ZIHPM_NR = 0` | illegal-instruction (`rdcycle` traps on `light`). With `ZICNTR_EN = 0` but `ZIHPM_NR > 0` the windows exist for the HPM counters, so `cycle`/`time`/`instret`, `mcycle`/`minstret` and their high halves are holes in a known window: RAZ/WI in M-mode; from S/U-mode `cycle`/`time`/`instret` (and `h`) raise illegal-instruction, because their `mcounteren` bits are read-only 0 (Priv 3.1.11) |
 | 0x017 `jvt` | `C_EXTENSION < 4` | illegal-instruction |
-| 0x7A0-0x7A5 `tselect`..`tcontrol` | `DM_TRIGGER_NR = 0` | illegal-instruction |
+| 0x7A0-0x7A5 `tselect`..`tcontrol` | `DM_TRIGGER_NR = 0` or `DEBUG_EN = 0` | illegal-instruction |
 | 0x7B0-0x7B3 `dcsr`/`dpc`/`dscratch*` | always, from the hart | illegal-instruction (debugger-only) |
-| 0x800-0xDFF CCSR banks | `CCSR_EN = 0` | illegal-instruction; 0xFFC-0xFFF (`marv_epc`/`marv_eaddr`/`reset_vector`/`marv_cfg`) are always present |
+| CCSR banks 0x5C0-0x5FF, 0x800-0x8FF, 0x9C0-0x9FF, 0xBC0-0xBFF, 0xCC0-0xCFF, 0xDC0-0xDFF and 0xFC0-0xFFB | `CCSR_EN = 0` | illegal-instruction; 0xFFC-0xFFF (`marv_epc`/`marv_eaddr`/`reset_vector`/`marv_cfg`) are always present |
 
-Two exceptions to the range check. **0x7C0-0x7FF is never range-checked**: it is the
+Three exceptions to the range check. **The 0x300 window is not range-checked**: every address
+0x300-0x33F that the table above does not remove is accepted, so the holes between the implemented
+registers (0x307-0x309, `medelegh` 0x312, …) read 0 / drop writes. **0x7C0-0x7FF is never range-checked**: it is the
 architecturally designated custom region; `marv_nmvec` (0x7FD), `marv_estat` (0x7FE) and
 `marv_ctl` (0x7FF) are implemented and the remaining 61 addresses read 0 / drop writes, so an
 integrator may probe it freely. **The Zihpm ranges follow a two-case rule** (`hpm_csr_absent`,
@@ -460,7 +464,7 @@ access is policed separately by `mcounteren` / `scounteren`.
 `mcounteren` exists only if U-mode is implemented; §3.1.10 — *"a legal implementation is to
 make both the counter and its corresponding event selector be read-only 0"*. The RAZ/WI holes
 are within an implemented register's window, where bank-level decode is simpler and well-behaved
-firmware never looks; where the set is parameterizable (Zihpm) the check is per register.
+firmware never looks; where the set is parameterisable (Zihpm) the check is per register.
 
-**Where to look**: `any_bank_known`, `hpm_csr_absent`, `HPM_WARL_MASK` in `arv_csr_top.v`;
+**Where to look**: `any_bank_known` and `hpm_csr_absent` in `arv_csr_top.v`, `HPM_WARL_MASK` in `arv_csr_hpm.v`;
 riscv-arch-test `ultra` (`Sm_mcsr-00`) locks the HPM read-only-zero rule.

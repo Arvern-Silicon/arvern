@@ -180,8 +180,9 @@ initial begin
 `endif
 
 `ifdef ARV_ACT_FORCE_DTE0
-    // EXPERIMENT (opt-in, off by default): clear menvcfgh.DTE so Ssdbltrp is
-    // disabled and the core does the spec-literal horizontal delegation.
+    // On by default on every S/U configuration (bin/run_act defines it unless
+    // ARV_ACT_FORCE_DTE0=0): clear menvcfgh.DTE so Ssdbltrp is disabled and the
+    // core does the spec-literal horizontal delegation.
     //
     // aRVern resets DTE to 1 (protection-by-default -- see doc/spec_compliance
     // _notes.md), but sail_riscv 0.13.1 cannot model Ssdbltrp at all, so the

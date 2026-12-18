@@ -73,6 +73,7 @@ module  aclint_model #(
     input  wire                 resetn_lf_i,
     input  wire                 hclk_aon_en_i,      // accepted for pin compatibility, UNUSED
     input  wire                 scan_mode_i,        // accepted for pin compatibility, UNUSED
+    input  wire                 dbg_stoptime_i,     // accepted for pin compatibility, UNUSED
 
 // AHB-LITE SLAVE INTERFACE
     input  wire                 hsel_i,

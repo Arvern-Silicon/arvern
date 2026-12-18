@@ -15,7 +15,7 @@
 #   - mcycleh write/readback (exact match)
 #   - mcountinhibit[0] (CY bit) freezes mcycle: two reads identical
 #   - cycle (0xC00) shadow == mcycle while inhibited (same window)
-#   - WFI: cycle counter advances while processor waits for interrupt
+#   - WFI: cycle counter is frozen while the processor sleeps (clock-gated)
 #   - 64-bit carry: mcycle lo-to-hi carry propagation
 #
 #   No random IRQ injection (no_random_irq test).
@@ -150,7 +150,7 @@ _start:
 
 
     #=================================================================
-    # PHASE 5: WFI — cycle counter advances while processor waits
+    # PHASE 5: WFI — cycle counter is frozen while the processor sleeps
     # Install a minimal IRQ handler (just mret), enable timer IRQ,
     # enable global interrupts, sample mcycle, execute WFI, sample
     # mcycle again after returning from handler.

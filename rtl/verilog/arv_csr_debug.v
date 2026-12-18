@@ -54,7 +54,7 @@ module  arv_csr_debug (
     input  wire           ls_wp_suppress_i,            // Sdtrig load/store watchpoint suppressed the EX access this cycle (any action) -> dpc=ex_pc
     input  wire           resethaltreq_i,              // DM resethaltreq state -> halt out of reset with cause=5
     input  wire           trap_pending_i,              // a normal trap is in flight (defer debug entry)
-    input  wire           entry_defer_i,               // older EX/WB fault pending/unresolved, or UOP final branch in flight (defers entry only, never resume)
+    input  wire           entry_defer_i,               // older EX/WB fault pending, or UOP sequence / final branch in flight (defers entry only, never resume)
     input  wire           nmip_i,                      // NMI pending (dcsr.nmip)
     input  wire           inst_retired_i,              // 1-cycle instruction-retire (dispatch) pulse - step boundary
     input  wire           trap_taken_i,                // 1-cycle trap-taken pulse - step boundary (covers stepie=1 IRQ)
@@ -367,7 +367,8 @@ arv_dff #(.WIDTH(2), .RST_VAL(2'b11), .ARST_EN(ARST_EN)) u_dcsr_prv (
                                                .d_i (dcsr_prv_nxt),
                                                .q_o (dcsr_prv));
 
-// Configuration bits - DM-writable (WARL), reset 0. ebreaks/ebreaku exist only with SU.
+// Configuration bits - DM-writable (WARL), reset 0 except stopcount/stoptime (reset 1: a plain
+// halt freezes the counters and mtime). ebreaks/ebreaku exist only with SU.
 arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_ebreakm (
           .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(dm_wr_dcsr),
                                                .d_i (dm_csr_wdata_i[15]),              .q_o(dcsr_ebreakm));
@@ -380,10 +381,10 @@ arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_ebreaku (
 arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_stepie (
           .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(dm_wr_dcsr),
                                                .d_i (dm_csr_wdata_i[11]),              .q_o(dcsr_stepie));
-arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_stopcount (
+arv_dff #(.RST_VAL(1'b1), .ARST_EN(ARST_EN)) u_dcsr_stopcount (
           .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(dm_wr_dcsr),
                                                .d_i (dm_csr_wdata_i[10]),              .q_o(dcsr_stopcount));
-arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_stoptime (
+arv_dff #(.RST_VAL(1'b1), .ARST_EN(ARST_EN)) u_dcsr_stoptime (
           .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(dm_wr_dcsr),
                                                .d_i (dm_csr_wdata_i[9]),               .q_o(dcsr_stoptime));
 arv_dff #(.ARST_EN(ARST_EN)) u_dcsr_step (
@@ -400,7 +401,7 @@ wire dcsr_nmip = nmip_i;
 //////                                                                                                                      //////
 //////======================================================================================================================//////
 wire [31:0] dcsr_read = { 4'd4,            // [31:28] debugver = 4 (external debug 1.0)
-                          4'd0,            // [27:24] extcause
+                          4'd0,            // [27] reserved, [26:24] extcause
                           4'd0,            // [23:20] reserved
                           1'b0,            // [19]    cetrig
                           1'b0,            // [18]    pelp

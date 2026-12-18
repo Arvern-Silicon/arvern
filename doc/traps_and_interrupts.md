@@ -10,7 +10,7 @@ aRVern: synchronous exception causes, IRQ delivery, resumable NMI handling
 (Smrnmi), WFI sleep, the IRQ-kill mechanism for multi-cycle operations, and the
 double-trap extensions. It targets **firmware authors** writing trap handlers.
 
-For ports and pin-level integration (IRQ / NMI wiring, synchronizers), see
+For ports and pin-level integration (IRQ / NMI wiring, synchronisers), see
 [`integration_guide.md`](integration_guide.md). For accepted spec deviations,
 see [`spec_compliance_notes.md`](spec_compliance_notes.md).
 
@@ -18,6 +18,7 @@ see [`spec_compliance_notes.md`](spec_compliance_notes.md).
 
 ## Table of Contents
 
+- [How a trap works](#how-a-trap-works)
 - [Boot checklist](#boot-checklist)
 1. [Trap Taxonomy](#1-trap-taxonomy)
 2. [Synchronous Exceptions](#2-synchronous-exceptions)
@@ -30,6 +31,43 @@ see [`spec_compliance_notes.md`](spec_compliance_notes.md).
 9. [Core Feature Control (marv_ctl)](#9-core-feature-control-marv_ctl)
 10. [Double Traps and the Critical-Error State](#10-double-traps-and-the-critical-error-state)
 11. [Trap Entry and Return Summary](#11-trap-entry-and-return-summary)
+
+---
+
+## How a trap works
+
+<details>
+<summary>New to traps? What a trap is</summary>
+
+A trap is the processor setting aside what it was doing to run a handler instead:
+because an instruction cannot complete (an *exception*: an illegal instruction, a
+misaligned load, a system call with `ecall`), or because something outside asks for
+attention (an *interrupt*: a timer, a peripheral). The hardware saves just enough to
+come back: where it was (`mepc`), why it stopped (`mcause`, with the detail in
+`mtval`), and its interrupt enable and privilege (`mstatus.MPIE`, `MPP`). It then
+jumps to the handler (`mtvec`) in machine mode, with interrupts off. `mret` undoes all
+of it.
+
+</details>
+
+On top of this standard machinery, aRVern always implements two safety nets:
+
+- a **resumable NMI** (Smrnmi) with its own saved state (`mnepc`, `mncause`,
+  `mnstatus`), taken for the non-maskable interrupt input and for data-bus errors;
+- **double-trap detection** (Smdbltrp): `mstatush.MDT` is set from reset and on every
+  trap into M, and while it is set another trap into M is a *double trap*. A trap
+  taken in M-mode while `mnstatus.NMIE = 0` is unexpected too. An unexpected trap is
+  diverted to the RNMI handler when `NMIE = 1`; with `NMIE = 0` no handler can run and
+  the hart stops in the critical-error state.
+
+![Animation of trap entry and return: the CSRs mepc, mcause, mtval and the mstatus fields change on a trap and on mret; a fault inside a handler is diverted to the RNMI handler; a data-bus error is a resumable NMI](anim/trap_flow.gif "interactive:trap-flow")
+
+*On the [documentation website](https://arvern-silicon.com/docs/core/traps_and_interrupts/) this animation is interactive: step through four
+scenarios and watch each CSR change.*
+
+The boot checklist below follows from these rules: out of reset `NMIE = 0` and
+`MDT = 1`, so any trap would stop the hart; firmware sets `NMIE` first, then clears
+`MDT`.
 
 ---
 
@@ -70,14 +108,14 @@ via `medeleg`; standard IRQs can be delegated via `mideleg`.
 
 ## 2. Synchronous Exceptions
 
-Implemented causes — these populate `mcause[4:0]` (or `scause[4:0]`) on entry.
+The implemented causes below populate `mcause[4:0]` (or `scause[4:0]`) on entry.
 The high bit of `mcause` indicates IRQ vs exception (0 = exception).
 
 | Cause | Name | Trigger |
 |------:|---|---|
 | 0 | Instruction address misaligned | Taken branch / JAL / JALR to a target that is not 4-byte aligned. Only reachable with `C_EXTENSION = 0` (IALIGN = 32); with C present the cause is architecturally unreachable |
 | 1 | Instruction access fault | A PMP rule denied execute on the fetched address (`PMP_NR > 0`), or `inst_hresp_i = 1` on the fetch of the trapping PC |
-| 2 | Illegal instruction | Decoder couldn't classify the encoding; or a privileged instruction (`MRET`/`SRET`/`MNRET`/`WFI`) executed at insufficient privilege; or CSR access denied; or M/B/C-extension feature absent |
+| 2 | Illegal instruction | The decoder cannot classify the encoding; a privileged instruction (`MRET`/`SRET`/`MNRET`/`WFI`) executes at insufficient privilege; a CSR access is denied; or an M or C encoding is used whose extension is absent (an encoding of an absent B sub-extension does not trap, it executes as the base `funct3` op — see [`arvern_instructions.md`](arvern_instructions.md#illegal-instruction-rules)) |
 | 3 | Breakpoint | `EBREAK` / `C.EBREAK`, or a Sdtrig trigger with action 0 |
 | 4 | Load address misaligned | LH/LW with low bit(s) set |
 | 5 | Load access fault | A PMP rule denied read on the load address (`PMP_NR > 0`). NOT raised by `data_hresp_i`, which produces an RNMI (§7) instead |
@@ -92,12 +130,12 @@ The high bit of `mcause` indicates IRQ vs exception (0 = exception).
 
 | Cause | `mtval` content |
 |---|---|
-| 0, 4, 6 | The faulting (mis-aligned) address |
-| 1, 5, 7 | The faulting (access-faulting) address. For cause 1 on a 32-bit instruction whose halves straddle two PMP regions, this is the half that could not be fetched — i.e. the instruction's address + 2, while `mepc` holds the instruction's own address |
+| 0, 4, 6 | The faulting (misaligned) address |
+| 1, 5, 7 | The faulting address. For cause 1 on a 32-bit instruction whose halves straddle two PMP regions, this is the half that could not be fetched — i.e. the instruction's address + 2, while `mepc` holds the instruction's own address |
 | 2 | 0 (spec-legal — `mtval` may always be written 0 for illegal instruction) |
 | 3 | 0 for `EBREAK`/`C.EBREAK` and for a Sdtrig execute breakpoint; the faulting data address for a Sdtrig load/store watchpoint (`DEBUG_EN = 1`) |
 | 8, 9, 11 | 0 |
-| 16 | The value the original trap would have written (see above) |
+| 16 | The value the original trap would have written (§10) |
 
 > Handlers that need the faulting instruction encoding (e.g. for emulation)
 > must re-fetch it from memory at `mepc`.
@@ -123,7 +161,9 @@ require that an instruction causing a synchronous exception does not increment
 `minstret`. aRVern counts at dispatch and un-retires the instruction at trap
 entry. Interrupts and NMIs are taken *between* instructions and un-retire
 nothing — except an IRQ/NMI that kills an in-flight MUL/DIV or Zcmp
-push/pop (§9), which is un-retired because it re-executes after `xRET`. An
+push/pop (§9), which is un-retired because it re-executes after `xRET`, and an NMI latched
+in the same cycle as a synchronous exception, which is taken first and
+un-retires the excepting instruction (it re-executes after `mnret`). An
 instruction whose data access later returns a bus error stays counted: it did
 retire (locked by `inst_zicntr_instret_excp`; see
 [`spec_compliance_notes.md`](spec_compliance_notes.md#minstret-is-not-un-retired-by-an-asynchronous-data-bus-nmi-zicntr)).
@@ -134,9 +174,9 @@ retire (locked by `inst_zicntr_instret_excp`; see
 
 The standard RISC-V interrupt-pending / interrupt-enable bits. The M-mode bits
 (causes 3 / 7 / 11) are levels: they remain pending as long as the external
-signal is asserted. A handler clears the source in the device before `mret`; the
+signal is asserted. A handler clears the source in the device before `mret`. The
 clearing store may still be in flight when `mret` (or a CSR write that enables
-the interrupt) takes effect, and no interrupt is taken until the loads and
+the interrupt) takes effect, but no interrupt is taken until the loads and
 stores issued before it have completed, so the cleared source is not taken
 again. See §4 for the latched platform bits.
 
@@ -202,8 +242,8 @@ enabled, no S-destined IRQ is considered at all, whatever their cause numbers.
 An IRQ is M-destined when its `mideleg` bit is clear (and always, for causes
 3 / 7 / 11), S-destined when it is set.
 
-**Level 2 — cause order within one destination.** Platform IRQs above all
-standard IRQs, then the **§3.1.9 ordering**:
+**Level 2 — cause order within one destination.** Platform IRQs rank above
+all standard IRQs, which follow the **§3.1.9 ordering**:
 
 1. **Platform IRQs** (causes 16–31) — highest; within the group, *higher*
    cause number wins (cause 31 is the highest, cause 16 the lowest)
@@ -220,8 +260,10 @@ priority of platform-use interrupts to the implementation.
 
 Per RISC-V Priv. spec, M-mode IRQs (3 / 7 / 11) are always delivered to M-mode
 regardless of `mideleg` (those bits in `mideleg` are hardwired 0). Supervisor
-and platform IRQs are routed to S-mode when delegated and `sstatus.SIE = 1`,
-or to M-mode otherwise.
+and platform IRQs are routed to S-mode when their `mideleg` bit is set and to
+M-mode when it is clear. A delegated IRQ that cannot be taken yet (S-mode with
+`sstatus.SIE = 0`, or the hart in M-mode) stays pending: it is never taken in
+M-mode instead.
 
 **Global enables:** an M-mode IRQ fires whenever the core is running **below**
 M-mode — then it is globally enabled regardless of `mstatus.MIE` — **or** it is
@@ -275,7 +317,7 @@ are hardwired 0.
 | 16+N | Platform IRQ N |
 
 When delegated **and** the IRQ would be taken in S-mode, the trap goes through
-the S-mode CSR bank (`sepc`/`scause`/`stval`/`sstatus`), `SRET` returns.
+the S-mode CSR bank (`sepc`/`scause`/`stval`/`sstatus`), and `SRET` returns from it.
 A trap that is routed to S while `sstatus.SDT = 1` is escalated to M as a
 double trap instead — see §10.
 
@@ -304,9 +346,9 @@ illegal-instruction, as does the whole S-mode CSR bank; `mtval2` (0x34B) reads
 
 ## 7. Smrnmi — Resumable NMI
 
-Always present. Provides a fully-resumable non-maskable interrupt (RNMI) with
-its own CSR bank and return instruction. Pin contract (`nmi_i`, sampling,
-synchronizers): [`integration_guide.md` §6](integration_guide.md#6-nmi-interface-smrnmi).
+Smrnmi is always present. It provides a fully resumable non-maskable interrupt
+(RNMI) with its own CSR bank and return instruction. Pin contract (`nmi_i`, sampling,
+synchronisers): [`integration_guide.md` §6](integration_guide.md#6-nmi-interface-smrnmi).
 
 ### CSR bank (0x740–0x744)
 
@@ -345,7 +387,7 @@ cannot take a trap at all — it goes straight to the critical-error state. Arm
 ### Entry flow
 
 1. NMI asserts (`nmi_i = 1`), or a data-bus error is pending.
-2. Pipeline drains the current instruction. An in-flight MUL/DIV is killed
+2. The pipeline drains the current instruction. An in-flight MUL/DIV is killed
    unconditionally, and so is a Zcmp push/pop that still has a load/store ahead
    (once its in-flight data phase completes, §9); `mnepc` names the killed
    instruction. Any other Zcmp/Zcmt sequence completes first. A
@@ -382,8 +424,8 @@ cannot take a trap at all — it goes straight to the critical-error state. Arm
 `WFI` (Priv §3.3.3) is implemented as a clean drain + stall, not a trap, and
 puts the core into the deepest power state available:
 
-1. Pipeline drains to commit.
-2. Once both AHB masters are idle (`*_htrans = 00`) and no data-bus transfer
+1. The pipeline drains to commit.
+2. Once both AHB managers are idle (`*_htrans = 00`) and no data-bus transfer
    is still in its data phase, `hclk_en_o` deasserts.
 3. The SoC-level clock gate (driven by `hclk_en_o`) gates `hclk_i` — *all*
    internal flops freeze, including counters. `marv_ctl[3]` (§9) keeps
@@ -447,7 +489,7 @@ This is a 4-bit register (bits [31:4] read 0):
 |---:|---|---|
 | 0 | `irqkill_muldiv_en` | If 1: a pending IRQ kills an in-flight MUL/DIV (the op aborts; `mepc` names it and it re-executes on `MRET`) |
 | 1 | `irqkill_uop_en` | If 1: a pending IRQ kills an in-flight Zcmp push/pop that still has a load/store ahead (after the access on the bus completes; the op restarts on `MRET`). If 0, or for any other Zcmp/Zcmt sequence, the IRQ waits for the sequence to complete |
-| 2 | `livelock_prot_en` | If 1: a single instruction must dispatch after `MRET`/`MNRET` before the next IRQ or NMI can be taken (prevents handler re-entry livelock if the handler doesn't clear the source), and a killed op is allowed to complete once before it can be killed again |
+| 2 | `livelock_prot_en` | If 1: a single instruction must dispatch after `MRET`/`MNRET` before the next IRQ can be taken, and after `MNRET` before the next NMI (prevents handler re-entry livelock if the handler doesn't clear the source), and a killed op is allowed to complete once before it can be killed again |
 | 3 | `wfi_clkgate_dis` | If 1: disable WFI clock-gating — the core keeps `hclk_en_o` asserted during WFI (it still stalls and wakes normally, only the clock gating is suppressed). Safety/debug/power-policy knob. |
 
 An RNMI kills an in-flight MUL/DIV, or a push/pop that still has a load/store
@@ -532,7 +574,7 @@ s_trap_handler:
 | `mepc` | Normal semantics for the original event class: faulting PC for a doubled exception, next-to-execute PC for a doubled interrupt |
 | `mstatus.MPP/MPIE/MIE` | Normal M-mode trap entry side-effects (§11) |
 
-Priv §3.1.6.2: *"the hart writes registers, except `mcause` and `mtval2`, with the same
+Priv §12.1.1.5: *"the hart writes registers, except `mcause` and `mtval2`, with the same
 information that the unexpected trap would have written if it was taken into M-mode.
 The `mtval2` register is then set to what would be otherwise written into the `mcause`
 register by the unexpected trap. The `mcause` register is set to 16."*
@@ -557,7 +599,7 @@ already delegates horizontally.
 
 `mstatus.MDT` (`mstatush` bit 10) **resets to 1** and is set on every trap into M-mode.
 It is cleared by `MRET`, by `SRET` executed in M-mode, by `MNRET`/debug-resume returning
-below M, or by an explicit write of 0. There is no enable bit — `menvcfg.DTE` gates
+below M, or by an explicit write of 0. There is no enable bit — `menvcfgh.DTE` gates
 Ssdbltrp only, so the sole way to disarm M-level detection is to clear MDT. A write that
 sets MDT clears `mstatus.MIE`, and a write of `MIE = 1` is dropped while MDT = 1.
 
@@ -585,16 +627,16 @@ uses the `mnstatus` stack and does not consult MDT.
 
 | `mnstatus.NMIE` | Outcome |
 |---|---|
-| `1` | **Diverted to the RNMI handler.** `mnepc` and `mncause` take the values `mepc`/`mcause` would have taken, `mnstatus.MNPP` reads M and `NMIE` clears. `mncause` bit 31 is **0** with the precipitating cause in the low bits (a doubled Ssdbltrp trap reports 16). The M trap stack is left untouched — the spec notes the RNMI handler is deliberately not given `mtval`/`mtval2`. |
-| `0` | **Critical-error state.** No architectural state changes, not even the `pc`; execution ceases and `lockup_o` asserts for the platform. |
+| `1` | **Diverted to the RNMI handler.** `mnepc` and `mncause` take the values `mepc`/`mcause` would have taken, `mnstatus.MNPP` reads M and `NMIE` clears. `mncause` bit 31 is **0** with the precipitating cause in the low bits. The M trap stack is left untouched — the spec notes the RNMI handler is deliberately not given `mtval`/`mtval2`. |
+| `0` | **Critical-error state.** No architectural state changes, not even the `pc`; execution stops and `lockup_o` asserts for the platform. |
 
 So the critical-error state is reachable in exactly two situations: **out of reset**
 before firmware arms `NMIE` (locked by `debug_critical_error`), and **inside an RNMI
 handler** (locked by `trap_m_dbltrp_cerror`).
 
 > **Returning from the divert.** `MNRET` does not clear MDT when `MNPP` is M, so an RNMI
-> handler that returns without writing MDT=0 will double straight back. The same discipline
-> S-mode handlers need for `SDT`.
+> handler that returns without writing MDT=0 will double straight back. This is the same
+> discipline S-mode handlers need for `SDT`.
 
 ### The critical-error state
 
@@ -602,11 +644,13 @@ handler** (locked by `trap_m_dbltrp_cerror`).
 clears it**; no `MRET`, `MNRET` or debug resume will lift it. While asserted the hart
 fetches and decodes nothing.
 
-The platform's response is platform-defined; the SoC should treat `lockup_o` as fatal and
+The response is platform-defined; the SoC should treat `lockup_o` as fatal and
 route it to a watchdog reset controller.
 
 A debugger can still halt the hart and read the post-mortem out — `dpc` names the
-instruction it stopped on, and `mepc`/`mcause` still describe the trap that got it there.
+instruction it stopped on. `mepc`/`mcause` are not written by the trap that got it there —
+the critical-error entry changes no architectural state — so they still hold what the
+previous trap left (their reset values if none was taken).
 Resuming returns it to the critical-error state. `dcsr.cetrig` is hardwired 0, so the hart
 never diverts into Debug Mode on its own; see
 [`spec_compliance_notes.md`](spec_compliance_notes.md) for both WARL choices.
@@ -623,10 +667,11 @@ never diverts into Debug Mode on its own; see
 | `mtvec` | `reset_vector + 8` | `MODE` is WARL: writes of 2/3 store 0/1 |
 | `stvec` | `reset_vector + 12` | same WARL rule; `SU_MODE_EN = 1` |
 
-The spec leaves these reset values unspecified; aRVern seeds them from `reset_vector_i` so
-that a boot ROM opening with a jump table (`j _start`, `j _rnmi`, `j _mtrap`, `j _strap` —
-one 32-bit jump per 4-byte slot, in trap-priority order, so an M-only build needs only the
-first three) is trap-safe from its first instruction, without a CSR write. They are derived from the port rather than from `mtvec` so that the last-resort
+The spec leaves these reset values unspecified. aRVern seeds them from `reset_vector_i`, so
+a boot ROM that opens with a jump table is trap-safe from its first instruction, without a
+CSR write. The table holds `j _start`, `j _rnmi`, `j _mtrap` and `j _strap`, one 32-bit jump
+per 4-byte slot in trap-priority order, so an M-only build needs only the first three. The
+vectors are derived from the port rather than from `mtvec` so that the last-resort
 RNMI/double-trap vector cannot be corrupted by the state it is meant to rescue. Firmware
 that writes the vectors pays nothing; `mtvec` seeds with `MODE = 0` (direct), so vectored
 mode always needs a write.
@@ -637,12 +682,12 @@ mode always needs a write.
 |---|---|---|
 | `MIE` / `MPIE` / `MPP` | 3 / 7 / 12:11 | Standard. `MPP` is forced to M when `SU_MODE_EN = 0`. `MIE = 1` is dropped while `MDT = 1` |
 | `SIE` / `SPIE` / `SPP` | 1 / 5 / 8 | Standard (`SU_MODE_EN = 1`); `SIE = 1` is dropped while `SDT = 1` |
-| `MPRV` | 17 | Standard; ignored while `mnstatus.NMIE = 0`; cleared by `MRET`/`SRET`/`MNRET`/`dret` returning below M |
+| `MPRV` | 17 | Standard; read-only 0 when `SU_MODE_EN = 0`; ignored while `mnstatus.NMIE = 0`; cleared by `MRET`/`SRET`/`MNRET`/`dret` returning below M |
 | `SUM` | 18 | Read-only 0 (no address translation) |
-| `MXR` | 19 | Writable, no effect (no address translation) |
-| `TVM` | 20 | Writable; S-mode `satp` access traps when set |
+| `MXR` | 19 | Writable, no effect (no address translation); read-only 0 when `SU_MODE_EN = 0` |
+| `TVM` | 20 | Writable; S-mode `satp` access traps when set; read-only 0 when `SU_MODE_EN = 0` |
 | `TW` | 21 | Timeout-wait, §8; read-only 0 when `SU_MODE_EN = 0` |
-| `TSR` | 22 | `SRET` in S-mode traps when set |
+| `TSR` | 22 | `SRET` in S-mode traps when set; read-only 0 when `SU_MODE_EN = 0` |
 | `SDT` | 24 | Ssdbltrp, §10 |
 | `mstatush.MDT` | 10 | Smdbltrp, §10; resets to 1 |
 
@@ -662,8 +707,8 @@ mode always needs a write.
 
 ### Entry side-effects (S-mode — delegated)
 
-Mirror of M-mode but through `sepc`/`scause`/`stval`/`sstatus.SPP`/`sstatus.SPIE`/`sstatus.SIE`. PC goes to `stvec`.
-Additionally sets `sstatus.SDT = 1` (Ssdbltrp — arms double-trap protection; see §10).
+Same as M-mode, but through `sepc`/`scause`/`stval`/`sstatus.SPP`/`sstatus.SPIE`/`sstatus.SIE`; the PC goes to `stvec`.
+Entry also sets `sstatus.SDT = 1` (Ssdbltrp — arms double-trap protection; see §10).
 
 ### Entry side-effects (NMI)
 

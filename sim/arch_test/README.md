@@ -1,9 +1,9 @@
 # RISC-V Architectural Certification Tests (ACT)
 
-This is a **second, parallel simulation flow** — it does not use `run_config.json`,
+This is a **second, parallel simulation flow** — it does not use the `run_config.json` test registry,
 the `.s` + `.v` pair convention, the `x31` sync mechanism, or the 36-variant timing
 matrix. Those belong to `sim/rtl_sim/`. See
-[`doc/verification_guide.md`](../../doc/verification_guide.md) for that flow.
+[`doc/verification_guide.md`](https://arvern-silicon.com/docs/core/verification_guide/) for that flow.
 
 ## What this covers
 
@@ -12,12 +12,12 @@ the number of generated ELFs at the pinned ACT revision:
 
 | Configuration | Tests | Selected suites |
 |---|---|---|
-| `performance` | 220 | I, M, Zba/Zbb/Zbs/Zbc, Zca/Zcb (+ ZcbM/ZcbZbb crosses), Zicntr, Zicsr, Zifencei; 95 privileged (Sm/S/U exceptions + interrupts, Sscounterenw, Sstvecd, Svbare, 68 `pmp`) |
+| `performance` | 220 | I, M, Zba/Zbb/Zbs/Zbc, Zca/Zcb (+ ZcbM/ZcbZbb crosses), Zicntr, Zicsr, Zifencei; 95 privileged (Sm, S, U, Sm/S/U exceptions and interrupts, ExceptionsZc, ExceptionsZicboS/U, ZicntrS/U, Sscounterenw, Sstvecd, Svbare, `sv_mstatus_tvm_test`, 68 `pmp`) |
 | `ultra` | 222 | as performance, plus Zihpm |
 | `classic` | 109 | I, M, Zbb, Zca, Zicntr, Zicsr, Zifencei; 9 privileged (Sm, ExceptionsSm, InterruptsSm, ExceptionsZc) |
 | `light` | 69 | E, Zmmul, Zca — **instruction tests only** |
 | `m-pmp` | 154 | classic plus PMP: M-mode only with `pmpcfg*`/`pmpaddr*`/`mseccfg` present |
-| `su-nocntr` | 210 | performance minus Zicntr: `mcounteren` present while the counters it gates are not (see below) |
+| `su-nocntr` | 210 | performance minus Zicntr (and minus the `Zicsr` suite, excluded at generation: its tests pick their CSR from F / V / no-U / Zicntr and do not compile on a U-mode configuration with none of them): `mcounteren` present while the counters it gates are not (see below) |
 
 `m-pmp` and `su-nocntr` are defined in `bin/run_act` (`ACT_ONLY_CONFIGS`), not in
 the persona ladder; they exist to place the CSR existence map where no persona
@@ -40,8 +40,8 @@ suites, M-only configs the Sm suites).
   `sim/rtl_sim`'s directed `trap_*` corpus covers it instead.
 - **Sdtrig is excluded** (`SdtrigSm,SdtrigS,SdtrigU`) because these personas
   build with `DEBUG_EN=0`.
-- **The `Sv*` tests do not apply** — arvern has no MMU, so address-translation
-  coverage is limited to Svbare.
+- **The address-translation `Sv*` suites do not apply** — aRVern has no MMU; only
+  Svbare and `Sv/sv_mstatus_tvm_test` are selected.
 - **`su-nocntr` is 209/210 — `Sm_mcsr-00` (bin `mcountinhibit_csrrw1`) is a known
   upstream gap, not an RTL defect.** With `ZICNTR_EN=0` the core implements no
   counters, so `mcountinhibit` is read-only zero, which Priv 3.1.12 permits ("if
@@ -147,7 +147,7 @@ named Docker volume (`arvern-act4-home`) that persists across `--rm` runs.
 
 `--gen` passes extra arguments through to the ACT4 Makefile, so
 `./run --gen EXTENSIONS=I,M` or `DEBUG=True` work as upstream documents. Output
-lands in `work/arvern-<persona>/elfs/`.
+lands in `run/GENERATED/arvern-<persona>/elfs/` (the container's `work/`).
 
 Runs are native — no container. Persona RTL parameters come from
 `sim/rtl_sim/bin/rtl_sweep_configs.py:PERSONAS`, the same table the synthesis,
@@ -160,16 +160,25 @@ under `run/WORK/arvern-<persona>/tests/` with a `sim.log`.
 
 All documented at their use sites:
 
-- **Two build adjustments apply to the ACT elaboration only**, never to a
+- **Build adjustments that apply to the ACT elaboration only**, never to a
   published persona: every PMP-bearing configuration elaborates `PMP_NR=16`
   (`ACT_PMP_NR` in `bin/run_act`) because the upstream tests hardcode region
   indices up to 7 and place their permissive background rule at
   `NUM_USABLE_PMP_ENTRIES-1` (lowest-numbered match wins, so a background below
   the region under test would mask it); and an executable SRAM is mapped at
-  address 0 (`ARV_TB_SRAM_LO_X_EN`, `bench/verilog/ahb_decoder.v`) because
+  address 0 (`ARV_TB_SRAM_LO_X_EN`, `bench/verilog/ahb_bus_system.v`) because
   `pmpsm_cfg_A_tor_zero` writes a `ret` at 0 and executes it. That region is off
   in the directed flow, whose bus-error tests use address 0 as their faulting
   address.
+- The arch-test platform differs from the directed bench in four more ways, all
+  set by `bin/run_act` and `src/stimulus_act.v`: the behavioural ACLINT model
+  replaces `ahb_aclint` (`ARV_TB_ACLINT_MODEL`, off with `ARV_ACT_ACLINT_MODEL=0`);
+  the peripheral privilege check is off (`ARV_TB_IO_PRIV_CHECK_EN=0`) and
+  peripheral #0 is opened to every privilege; `mhartid` is 0; and the stimulus
+  forces `mstatush.MDT` to 0 and, on S/U configurations, `menvcfgh.DTE` to 0
+  (`ARV_ACT_FORCE_DTE0=0` runs the core as built), because the reference model
+  implements neither Smdbltrp nor Ssdbltrp. Each force prints an `ACT-INFO:` line;
+  the pass counts above are obtained with double-trap detection disabled.
 - The image is `$readmemh`'d into `sram_x_inst.mem` by the stimulus at `#1`, not
   at time 0 — `tb_arvern.v` zero-fills that array in a time-0 `initial` block,
   and two initial blocks writing one array race. `random_irq_enable` and
@@ -177,7 +186,8 @@ All documented at their use sites:
 - `error_on_exception = 0`: ACT tests take ECALLs and illegal instructions as
   subject matter. The ELF's self-check is the oracle; the exception monitors
   must not also vote, or a passing test still fails the run.
-- `SRAM_X_SIZE` and `RESET_VECTOR` are elaboration overrides (`-P`), so nothing
+- `SRAM_X_SIZE` and `RESET_VECTOR` are elaboration overrides (`-G` under Verilator, the default simulator of this
+  flow; `-P` under Icarus), so nothing
   in `bench/` or `rtl/` is modified for this flow.
 - **`sail.json` has its own `extensions` block that UDB does not cross-check
   against `implemented_extensions`.** When adding a persona, diff the two before

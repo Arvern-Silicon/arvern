@@ -54,7 +54,7 @@ This document lists all instructions and CSRs supported by the aRVern RISC-V pro
 
 ## Configuration
 
-The processor supports the instruction set extensions and privilege features listed below, each gated by a top-level RTL parameter (see [`integration_guide.md` §1](integration_guide.md#1-configuration-parameters) for the full parameter reference). For measured performance and code-size impact of each combination, see [`benchmarking_guide.md`](benchmarking_guide.md); for synthesized area, see [`synthesis_guide.md` §2](synthesis_guide.md#2-area-results).
+The processor supports the instruction set extensions and privilege features listed below, each gated by a top-level RTL parameter (see [`integration_guide.md` §1](integration_guide.md#1-configuration-parameters) for the full parameter reference). For measured performance and code-size impact of each combination, see [`benchmarking_guide.md`](benchmarking_guide.md); for synthesised area, see [`synthesis_guide.md` §2](synthesis_guide.md#2-area-results).
 
 | Extension | Configuration | Description |
 |-----------|--------------|-------------|
@@ -83,7 +83,7 @@ The processor supports the instruction set extensions and privilege features lis
 | **Sdext** | `DEBUG_EN = 1` | External debug (frozen-hart, no Program Buffer) |
 | **Sdtrig** | `DM_TRIGGER_NR > 0` (0–8, needs `DEBUG_EN = 1`) | `mcontrol6` triggers |
 
-`MUL_TYPE` (1 / 2 / 3 = single-cycle / four-cycle / sixteen-cycle multiplier) and `DIV_TYPE` (1 / 2 / 3 = radix-8 / radix-4 / radix-2 divider) select implementations, not instructions. The `arvern.v` defaults (the `classic` persona) are `RV32E_EN=0`, `C_EXTENSION=1`, `M_EXTENSION=2`, `B_EXTENSION=1`, `MUL_TYPE=1`, `DIV_TYPE=3`, `CCSR_EN=0`, `SU_MODE_EN=0`, `ZICNTR_EN=1`, `PMP_NR=0`, `ZIHPM_NR=0`, `SINGLE_CYCLE_BRANCH=1`, `ASYNC_RST_EN=1`, `DEBUG_EN=0`, `DM_TRIGGER_NR=0` — the default build has no S/U mode.
+`MUL_TYPE` (1 / 2 / 3 = single-cycle / four-cycle / sixteen-cycle multiplier) and `DIV_TYPE` (1 / 2 / 3 = radix-8 / radix-4 / radix-2 divider) select implementations, not instructions. The `arvern.v` defaults (the `classic` persona) are `RV32E_EN=0`, `C_EXTENSION=1`, `M_EXTENSION=2`, `B_EXTENSION=1`, `MUL_TYPE=1`, `DIV_TYPE=3`, `CCSR_EN=0`, `CACHE_IF_EN=0`, `SU_MODE_EN=0`, `ZICNTR_EN=1`, `PMP_NR=0`, `ZIHPM_NR=0`, `SINGLE_CYCLE_BRANCH=1`, `ASYNC_RST_EN=1`, `DEBUG_EN=0`, `DM_TRIGGER_NR=0` — the default build has no S/U mode.
 
 ## Privilege Modes
 
@@ -91,7 +91,7 @@ The processor supports the instruction set extensions and privilege features lis
 |------|------------------|--------------------------|------------------|-------|
 | Machine (M) | `2'b11` | `2'b10` | Yes | Top privilege, all CSRs accessible |
 | Supervisor (S) | `2'b01` | `2'b11` | `SU_MODE_EN = 1` | Physical S-mode: full trap delegation (`mideleg`/`medeleg`), `SRET`, `sstatus`/`sie`/`sip` masked by `mideleg`, `scounteren`, `satp` is a WARL stub (no paged MMU). When `SU_MODE_EN = 0`, all S-mode CSRs are absent and raise illegal-instruction, as does `SRET`. (`SFENCE.VMA` raises illegal-instruction in *all* configs regardless of `SU_MODE_EN` — aRVern implements no address translation / MMU.) |
-| User (U) | `2'b00` | `2'b00` | `SU_MODE_EN = 1` | `mcounteren`-gated counter access; standard restrictions on M/S CSRs. When `SU_MODE_EN = 0`, U-mode never entered (mstatus.MPP forced to M; mret target always M). |
+| User (U) | `2'b00` | `2'b00` | `SU_MODE_EN = 1` | `mcounteren`-gated counter access; standard restrictions on M/S CSRs. When `SU_MODE_EN = 0`, U-mode is never entered (`mstatus.MPP` is forced to M and the `mret` target is always M). |
 
 > The two encodings deliberately use different conventions: `MPP`/`SPP`
 > follow the RISC-V Privileged spec, while `HSMODE` is an "S-mode flag"
@@ -186,21 +186,21 @@ The core implements **physical S-mode** (no MMU), so S-mode code runs flat on th
 |-------------|--------|------------|-------------|
 | ECALL       | I-type | M / S / U | Environment call (trap to handler) |
 | EBREAK      | I-type | M / S / U | Environment break |
-| FENCE       | I-type | M / S / U | Memory fence. Memory-to-memory ordering holds by construction, so a fence with no I/O bit set (`fence rw,rw`, `FENCE.TSO`, `PAUSE`) costs only its issue slot. A fence naming I/O additionally drains the data bus — see below. |
+| FENCE       | I-type | M / S / U | Memory fence. Memory-to-memory ordering holds by construction, so with `CACHE_IF_EN = 0` a fence with no I/O bit set (`fence rw,rw`, `FENCE.TSO`, `PAUSE`) costs only its issue slot. A fence naming I/O additionally drains the data bus; with `CACHE_IF_EN = 1` a fence with `PW` and a non-empty successor set does too, and waits for `cache_data_wbuf_empty_i` — see below. |
 | FENCE.I     | I-type | M / S / U | Instruction-stream fence. Flushes the instruction buffer via a redirect to `PC+4`, and always drains outstanding data accesses first: instruction fetch uses a separate AHB bus, so the ordering `FENCE` gets for free does not apply here. A write to any `pmpcfg*` / `pmpaddr*` / `mseccfg*` CSR triggers the same refetch of the instruction after the CSR op. |
 | MRET        | I-type | M | Machine-mode trap return (restores from `mepc`/`mstatus`). Illegal below M. |
 | SRET        | I-type | M, S (unless `mstatus.TSR = 1`) | Supervisor-mode trap return (restores from `sepc`/`sstatus`). Illegal in U; raises illegal-instruction everywhere when `SU_MODE_EN == 0`. |
-| WFI         | I-type | M, S (unless `mstatus.TW = 1`) | Wait for interrupt. Drops `hclk_en_o` when both AHB masters are drained, enabling SoC-level clock gating. Illegal in U (bounded time limit of 0 — see `spec_compliance_notes.md`). |
+| WFI         | I-type | M, S (unless `mstatus.TW = 1`) | Wait for interrupt. Drops `hclk_en_o` once both AHB ports are drained, so the SoC can gate the clock. Illegal in U (bounded time limit of 0 — see `spec_compliance_notes.md`). |
 | MNRET       | I-type | M | NMI return (Smrnmi). Always present. Illegal below M. See [Smrnmi](#smrnmi--resumable-nmi-extension). |
 
 **`FENCE` and the I/O bits.** The load/store unit issues in program order and AHB completes
-a master's transfers in issue order, so every ordering `FENCE` is defined to provide already
+a manager's transfers in issue order, so every ordering `FENCE` is defined to provide already
 holds without it. The argument bits therefore select cost, not correctness:
 
 | encoding | behaviour |
 |---|---|
 | any of `PI`, `PO`, `SI`, `SO` set — including a bare `fence`, which assembles to `fence iorw,iorw` | holds dispatch until outstanding data accesses have completed on the AHB data bus |
-| no I/O bit — `fence rw,rw`, `fence r,r`, `fence w,w`, `FENCE.TSO`, `PAUSE` | no drain |
+| no I/O bit — `fence rw,rw`, `fence r,r`, `fence w,w`, `FENCE.TSO`, `PAUSE` | no drain at `CACHE_IF_EN = 0`. At `CACHE_IF_EN = 1` the encodings with `PW` and at least one successor bit (`fence rw,rw`, `fence w,w`, `FENCE.TSO`) hold dispatch until outstanding data accesses have completed and `cache_data_wbuf_empty_i` is high; `fence r,r` and `PAUSE` never drain |
 
 ### Control and Status Register (CSR) Instructions
 
@@ -252,7 +252,7 @@ Enabled when `M_EXTENSION == 2`. The `MUL_TYPE` parameter selects the multiplier
 
 ## Zmmul Extension — Integer Multiply Only
 
-Enabled when `M_EXTENSION == 1`. Provides multiply without divide/remainder (useful when DIV area is unaffordable).
+Enabled when `M_EXTENSION == 1`. Provides multiply without divide/remainder (useful when the divider area is too costly).
 
 | Instruction | Format | Description |
 |-------------|--------|-------------|
@@ -460,13 +460,13 @@ and a return instruction (`MNRET`).
 |---|---|
 | `0x8000_0002` | external RNMI input pin |
 | `0x8000_0003` | data-bus error (load or store). Instruction-bus errors are unaffected and remain a synchronous `mcause=1`. |
-| `0x0000_00cc` | Smdbltrp double trap diverted to the RNMI handler (bit 31 clear; `cc` = cause code of the trap that was doubled, 16 for a doubled Ssdbltrp trap) |
+| `0x0000_00cc` | Smdbltrp double trap diverted to the RNMI handler (bit 31 clear; `cc` = cause code of the trap that was doubled) |
 
 The pin wins if both are pending; the bus error stays pending and is delivered next.
 
 | Element | Detail |
 |---------|--------|
-| Trigger | Level-sensitive `nmi_i` input (no internal synchronizer — drive synchronous to `hclk_i`) |
+| Trigger | Level-sensitive `nmi_i` input (no internal synchroniser — drive it synchronous to `hclk_i`) |
 | Vector | Loaded from `marv_nmvec` (CSR 0x7FD) at trap entry |
 | Return | `MNRET` (restores from `mnepc`/`mnstatus`) |
 | Preemption | NMI preempts any current privilege level and any pending standard IRQ |
@@ -508,18 +508,18 @@ Compressed instructions with register primes (`rd'`, `rs1'`, `rs2'`) can only ac
 
 Access type codes: **MRW** = Machine read-write; **MRO** = Machine read-only; **SRW** = Supervisor read-write (M can also access); **URW** = User read-write; **URO** = User read-only; **DRW** = Debug-Mode read-write, reached only over the external Debug Module abstract-command port — a hart `csrrw`/`csrrs` to these addresses raises illegal-instruction. **W1C** marks a bit cleared by writing 1.
 
-CSRs are decoded by 64-entry bank (`addr[11:6]`) in `arv_csr_top.v`, bounded at the highest implemented offset of each bank. An address outside every implemented bank, or above a bank's bound, raises illegal-instruction (`stimecmp` 0x14D traps as required); an unimplemented CSR *below* the bound of an implemented bank reads 0 and ignores writes — the posture is recorded in [`spec_compliance_notes.md`](spec_compliance_notes.md#non-existent-csrs-in-known-banks-read-as-0-razwi-do-not-trap). A bank whose gate parameter is off (`SU_MODE_EN`, `ZICNTR_EN`, `ZIHPM_NR`, `PMP_NR`, `C_EXTENSION ≥ 4`, `DM_TRIGGER_NR`) is absent, not RAZ/WI.
+CSRs are decoded by 64-entry bank (`addr[11:6]`) in `arv_csr_top.v`. The 0x100, 0x140, 0x180, 0x340, 0x740 and 0xF00 banks are bounded at their highest implemented offset; the 0x300 and 0x7C0 banks are accepted whole. An address outside every implemented bank, or above a bank's bound, raises illegal-instruction (`stimecmp` 0x14D traps as required); an unimplemented CSR inside an accepted range reads 0 and ignores writes — the posture is recorded in [`spec_compliance_notes.md`](spec_compliance_notes.md#non-existent-csrs-in-known-banks-read-as-0-razwi-do-not-trap). A bank whose gate parameter is off (`SU_MODE_EN`, `ZICNTR_EN`, `ZIHPM_NR`, `PMP_NR`, `C_EXTENSION ≥ 4`, `DM_TRIGGER_NR`) is absent, not RAZ/WI.
 
 ### Machine-Level Trap Setup and Handling
 
 | Address | Name      | Access | Description |
 |---------|-----------|--------|-------------|
-| 0x300   | mstatus   | MRW    | Machine status. Live fields: SIE, MIE, SPIE, MPIE, SPP, MPP, MPRV, SUM, MXR, TVM, TW, TSR, SDT; FS/VS/XS read 0 (no F/D unit) |
+| 0x300   | mstatus   | MRW    | Machine status. Live fields: SIE, MIE, SPIE, MPIE, SPP, MPP, MPRV, MXR, TVM, TW, TSR, SDT; SUM reads 0 (no address translation) and FS/VS/XS read 0 (no F/D unit) |
 | 0x301   | misa      | MRW    | ISA & extensions (WARL — writes ignored in aRVern); derivation below |
 | 0x302   | medeleg   | MRW    | Machine exception delegation to S-mode (absent when `SU_MODE_EN == 0`) |
 | 0x303   | mideleg   | MRW    | Machine interrupt delegation to S-mode (absent when `SU_MODE_EN == 0`) |
 | 0x304   | mie       | MRW    | Machine interrupt-enable |
-| 0x305   | mtvec     | MRW    | Machine trap-handler base address. `MODE` 0 (direct) and 1 (vectored) implemented; ≥ 2 WARL-rejected |
+| 0x305   | mtvec     | MRW    | Machine trap-handler base address. `MODE` 0 (direct) and 1 (vectored) implemented; `MODE` bit 1 is read-only 0, so a write of 2 / 3 stores 0 / 1 |
 | 0x30A   | menvcfg   | MRW    | RAZ/WI; absent when `SU_MODE_EN == 0` |
 | 0x310   | mstatush  | MRW    | High half of `mstatus` (RV32-only). WARL. Bit 10 is Smdbltrp's `MDT`, **resets to 1** — while set, a trap into M is a double trap and `mstatus.MIE` cannot be set. Writing `MDT=1` clears `MIE`. All other bits read 0 |
 | 0x312   | medelegh  | MRW    | RAZ/WI |
@@ -553,7 +553,7 @@ Present when `PMP_NR != 0` (4, 8 or 16 writable entries; other values snap down
 to the next legal count). When `PMP_NR = 0` the whole set raises
 illegal-instruction. Sixteen entries always exist architecturally; entries at or
 above `PMP_NR` are read-only zero. Granularity `G = 0`, so NA4 is selectable;
-`pmpaddr[33:32]` read as zero. State lives in `arv_csr_pmp.v`; the matchers are
+`pmpaddr` bits [31:30] (address bits [33:32]) read as zero. State lives in `arv_csr_pmp.v`; the matchers are
 in the LSU and fetch unit (`arv_pmp_check.v`). A write to any of these CSRs
 triggers a `FENCE.I`-style refetch of the following instruction.
 
@@ -629,7 +629,7 @@ clock. Encodings outside the table are reserved (counter stays 0).
 | `0x01` | `fetch stall` | Cycles the instruction fetch stage was stalled (wait state / fetch buffer drained mid-stream / branch redirect) |
 | `0x02` | `LSU stall` | Cycles the load/store unit was busy in EX waiting for the data AHB to accept the transfer |
 | `0x03` | `ALU stall` | Cycles the ALU was busy (multi-cycle MUL or DIV in flight) |
-| `0x04` | `CSR stall` | Cycles a CSR access was blocked in EX (typically WFI sleep) |
+| `0x04` | `CSR stall` | Cycles a CSR access was held in EX: a `time` / `timeh` read waiting for `time_gnt_i`, or a `mip` / `sip` write waiting for an older load/store data phase |
 | `0x05` | `branch taken` | Conditional branch (BEQ/BNE/BLT/BGE/BLTU/BGEU, C.BEQZ/C.BNEZ) dispatched and resolved taken; unconditional jumps (JAL/JALR/C.J/C.JAL/C.JR/C.JALR) are not counted |
 | `0x06` | `branch not taken` | Conditional branch resolved not-taken |
 | `0x07` | `load` | Every LOAD-class dispatch (`LB`/`LH`/`LW`/`LBU`/`LHU`, `C.LW`/`C.LWSP`, Zcb `C.LBU`/`C.LHU`/`C.LH`); the memory micro-ops of `CM.POP*` and the `CM.JT` table read are not counted |
@@ -670,7 +670,7 @@ Present when `SU_MODE_EN == 1`. S-mode trap-handling registers and per-mode shad
 |---------|------------|--------|-------------|
 | 0x100   | sstatus    | SRW    | Supervisor status (shadow of mstatus's S-visible fields, incl. `SDT`) |
 | 0x104   | sie        | SRW    | Supervisor interrupt enable (mideleg-masked) |
-| 0x105   | stvec      | SRW    | Supervisor trap-handler base address. `MODE` 0 (direct) and 1 (vectored) implemented; ≥ 2 WARL-rejected |
+| 0x105   | stvec      | SRW    | Supervisor trap-handler base address. `MODE` 0 (direct) and 1 (vectored) implemented; `MODE` bit 1 is read-only 0, so a write of 2 / 3 stores 0 / 1 |
 | 0x106   | scounteren | SRW    | Enable user-mode counter access from S-mode |
 | 0x10A   | senvcfg    | SRW    | RAZ/WI |
 | 0x140   | sscratch   | SRW    | Supervisor scratch register |
@@ -739,14 +739,15 @@ capture writes to any of the seven: 0x7FD (`marv_nmvec`), 0x7FE (`marv_estat`),
 0x7FF (`marv_ctl`), 0xFFC (`marv_epc`), 0xFFD (`marv_eaddr`), 0xFFE
 (`reset_vector`) and 0xFFF (`marv_cfg`).
 
-**`marv_cfg` (0xFFF) bit layout.** The synthesized build configuration, at finer
+**`marv_cfg` (0xFFF) bit layout.** The synthesised build configuration, at finer
 granularity than `misa` can express — software reads it once at boot to discover
 which extensions, multiplier/divider, counters and debug resources are present
 without probing CSRs for traps. All fields are synthesis-time constants.
 
 | Bits | Field | Encoding |
 |:---:|---|---|
-| `[31:28]` | *reserved* | |
+| `[31:29]` | *reserved* | further system-interface flags |
+| `[28]` | `CACHE_IF_EN` | cache sideband present (I-cache discard / invalidate, D-side drain and clean) |
 | `[27]` | *reserved* | widens `C_EXTENSION` upward |
 | `[26:24]` | `C_EXTENSION` | 0=none, 1=Zca, 2=+Zcb, 3=+Zcmp, 4=+Zcmt |
 | `[23]` | *reserved* | widens `B_EXTENSION` upward |
@@ -767,7 +768,7 @@ One semantic owner per nibble, so a hex dump decodes by eye:
 
 | digit | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
 |---|---|---|---|---|---|---|---|---|
-| | *reserved* | C level | B level | mul/div | HPM count | trigger count | PMP + microarch | presence flags |
+| | system flags | C level | B level | mul/div | HPM count | trigger count | PMP + microarch | presence flags |
 
 `0x0447_14ff` is therefore C=4 (Zcmt), B=4 (Zbc), mul=1/div=3, one HPM counter,
 four triggers, 16 PMP regions, single-cycle branch + async reset, and all four
@@ -778,8 +779,8 @@ architecturally; a smaller build hardwires the surplus to read-only zero, which
 Priv §3.7.1 permits (*"All PMP CSR fields are WARL and may be read-only zero"*) and
 which §3.7.1.1 makes behaviourally identical to absent. Software can also probe the
 count directly by writing a non-zero `A` to each `pmpcfg` and reading it back.
-Digit 7 of the word is reserved as a whole nibble and reads zero, so allocating it
-later is a compatible change.
+Digit 7 holds the system flags: bit 28 is `CACHE_IF_EN`, and bits 31:29 are reserved
+and read zero.
 
 > **Reserved bits sit ABOVE the field they extend.** A value field widens upward,
 > so every published encoding keeps its bit position. A reserved bit placed
@@ -827,5 +828,5 @@ For detailed instruction encodings and behaviour:
 - RISC-V Unprivileged Specification — [`specs/riscv-unprivileged.pdf`](specs/riscv-unprivileged.pdf)
 - RISC-V Privileged Specification — [`specs/riscv-privileged.pdf`](specs/riscv-privileged.pdf)
 - [`integration_guide.md`](integration_guide.md) — parameter reference, ports, CSR-bank semantics
-- [`spec_compliance_notes.md`](spec_compliance_notes.md) — implementation choices in UNSPECIFIED / implementation-defined cases + a few acknowledged gray-area choices
+- [`spec_compliance_notes.md`](spec_compliance_notes.md) — implementation choices in UNSPECIFIED / implementation-defined cases + a few acknowledged grey-area choices
 - [`simulation_guide.md`](simulation_guide.md) — how to build, run, and benchmark

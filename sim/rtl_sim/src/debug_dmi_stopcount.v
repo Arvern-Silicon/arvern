@@ -25,6 +25,8 @@
 //        cyc_b. Assert cyc_b == cyc_a (FROZEN). <-- headline check.
 //     3. read-modify-write dcsr to CLEAR stopcount; read mcycle -> cyc_c; wait;
 //        read mcycle -> cyc_d. Assert cyc_d > cyc_c (ADVANCING). <-- headline check.
+//     3b. SET stopcount again (it resets to 1, so this is the 0 -> 1 write);
+//        mcycle FROZEN again.
 //     4. resume; confirm allrunning; firmware reaches 0xdeadbeef (proves resume).
 //
 //   dcsr / mcycle are reached by the same abstract Access Register routing used by
@@ -223,6 +225,42 @@ initial begin
         $display("ERROR: mcycle went backwards with stopcount=0 (cyc_c=%h cyc_d=%h) %t ns", cyc_c, cyc_d, $time);
         error = error + 1;
     end else $display("PASS:  mcycle ADVANCING with stopcount=0 (cyc_c=%h -> cyc_d=%h) %t ns", cyc_c, cyc_d, $time);
+
+    //========================================================================
+    // PHASE 3: set dcsr.stopcount again -> mcycle FROZEN again. stopcount resets
+    //   to 1, so this is the only 0 -> 1 write of the test.
+    //========================================================================
+    abs_run(CMD_RD_DCSR);
+    dmi_read(DMI_DATA0);                                  // dmi_readval = current dcsr
+    dmi_write(DMI_DATA0, dmi_readval | DCSR_STOPCOUNT);   // set stopcount, keep the rest
+    abs_run(CMD_WR_DCSR);
+    if ((dmi_readval & ACS_CMDERR) !== 32'h0) begin
+        $display("ERROR: cmderr=%0d after dcsr write (re-set stopcount) %t ns", (dmi_readval & ACS_CMDERR) >> 8, $time);
+        error = error + 1;
+    end
+    abs_run(CMD_RD_DCSR);
+    dmi_read(DMI_DATA0);
+    if ((dmi_readval & DCSR_STOPCOUNT) === 32'h0) begin
+        $display("ERROR: dcsr.stopcount reads 0 after being set again (dcsr=%h) %t ns", dmi_readval, $time);
+        error = error + 1;
+    end else $display("PASS:  dcsr.stopcount set again (dcsr=%h) %t ns", dmi_readval, $time);
+
+    abs_run(CMD_RD_MCYCLE);
+    @(posedge dut_hclk);
+    dmi_read(DMI_DATA0);
+    cyc_a = dmi_readval;
+
+    repeat (200) @(posedge dut_hclk);
+
+    abs_run(CMD_RD_MCYCLE);
+    @(posedge dut_hclk);
+    dmi_read(DMI_DATA0);
+    cyc_b = dmi_readval;
+
+    if (cyc_b !== cyc_a) begin
+        $display("ERROR: mcycle ADVANCED after stopcount was set again (cyc_a=%h cyc_b=%h) %t ns", cyc_a, cyc_b, $time);
+        error = error + 1;
+    end else $display("PASS:  mcycle FROZEN again with stopcount=1 (cyc=%h) %t ns", cyc_a, $time);
 
     //========================================================================
     // RESUME + final check

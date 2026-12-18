@@ -64,6 +64,7 @@ localparam                  PMP_NR_USE   = (PMP_NR >= 16) ? 16 :
 localparam           [1:0]  PRIV_M       = 2'b11;
 
 genvar g;
+genvar gk;
 
 generate
 if (PMP_NR_USE == 0) begin : g_no_pmp
@@ -104,13 +105,26 @@ end else begin : g_pmp
     // bound is the negation of entry g-1's upper bound. Computing one comparison
     // per entry instead of two halves the magnitude comparators -- 16 rather than
     // 32 -- for the same result and the same depth.
-    // The comparison is written as the borrow of a subtraction so that
-    // FPGA synthesis places it on the carry chain rather than on a LUT tree.
+    // The comparison is the borrow of a subtraction, in eight 4-bit slices combined by a three-level
+    // tree (the upper half decides unless equal): FPGA synthesis places each slice on a short carry
+    // chain, ASIC synthesis gets eight 4-bit borrows in parallel instead of one 32-bit ripple.
     wire [PMP_NR_USE-1:0] lt;
     for (g = 0; g < PMP_NR_USE; g = g + 1) begin : g_lt
-        wire [32:0] lt_diff = {1'b0, addr34} - {1'b0, addr[g]};
-        assign lt[g] = lt_diff[32];
-        wire [31:0] lt_diff_unused = lt_diff[31:0];
+        wire [7:0] sl_lt;
+        wire [7:0] sl_eq;
+        for (gk = 0; gk < 8; gk = gk + 1) begin : g_slice
+            wire [4:0] sl_diff = {1'b0, addr34[gk*4 +: 4]} - {1'b0, addr[g][gk*4 +: 4]};
+            assign sl_lt[gk] = sl_diff[4];
+            assign sl_eq[gk] = (addr34[gk*4 +: 4] == addr[g][gk*4 +: 4]);
+            wire [3:0] sl_diff_unused = sl_diff[3:0];
+        end
+        wire [3:0] l1_lt    = {sl_lt[7], sl_lt[5], sl_lt[3], sl_lt[1]} |
+                              ({sl_eq[7], sl_eq[5], sl_eq[3], sl_eq[1]} & {sl_lt[6], sl_lt[4], sl_lt[2], sl_lt[0]});
+        wire [3:0] l1_eq    = {sl_eq[7], sl_eq[5], sl_eq[3], sl_eq[1]} & {sl_eq[6], sl_eq[4], sl_eq[2], sl_eq[0]};
+        wire [1:0] l2_lt    = {l1_lt[3], l1_lt[1]} | ({l1_eq[3], l1_eq[1]} & {l1_lt[2], l1_lt[0]});
+        wire       l2_eq_hi = l1_eq[3] & l1_eq[2];
+        assign lt[g] = l2_lt[1] | (l2_eq_hi & l2_lt[0]);
+        wire       l1_eq0_unused = l1_eq[0];
     end
 
     for (g = 0; g < PMP_NR_USE; g = g + 1) begin : g_match
@@ -124,7 +138,14 @@ end else begin : g_pmp
         // the trailing ones of pmpaddr select the don't-care bits: x ^ (x+1) sets
         // exactly those, plus the lowest zero. The mask is CSR-derived, so it is
         // settled long before the address arrives.
-        wire [31:0] napot = (a_fld == 2'b11) ? (addr[g] ^ (addr[g] + 32'h1)) : 32'h0;
+        // (x ^ (x + 1) as a prefix AND: bit i is set when every bit below it is, in five stages)
+        wire [31:0] pa1   = addr[g] & {addr[g][30:0], 1'b1};
+        wire [31:0] pa2   = pa1 & {pa1[29:0], 2'b11};
+        wire [31:0] pa3   = pa2 & {pa2[27:0], 4'hF};
+        wire [31:0] pa4   = pa3 & {pa3[23:0], 8'hFF};
+        wire [31:0] pa5   = pa4 & {pa4[15:0], 16'hFFFF};          // pa5[i] = &addr[g][i:0]
+        wire [31:0] napot = (a_fld == 2'b11) ? {pa5[30:0], 1'b1} : 32'h0;
+        wire        pa5_unused = pa5[31];
         wire        m_na  = ((addr34 ^ addr[g]) & ~napot) == 32'h0;
 
         assign match[g]   = (a_fld == 2'b01) ? m_tor :

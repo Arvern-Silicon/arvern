@@ -56,12 +56,21 @@ module  arvern (
     output wire    [31:0] data_hwdata_o,             // AHB write data for store instructions
     output wire           data_hwrite_o,             // AHB write enable (high for stores, low for loads)
 
+// CACHE SIDEBAND (CACHE_IF_EN = 1; otherwise outputs 0 and the inputs ignored)
+    output wire           cache_inst_discard_o,      // Flop-sourced level: the instruction transfer in its data phase will be dropped; an I-cache may complete it at once (HREADY=1, data don't care) and not fill the line
+    output wire           cache_inst_inval_o,        // Registered one-cycle pulse on FENCE.I: invalidate the instruction cache (the refetch follows one cycle later)
+    input  wire           cache_data_wbuf_empty_i,   // 1 when the data side holds no buffered write: FENCE.I and FENCE with a write predecessor wait for it. Must be flop-sourced; tie 1 when there is no data-side buffer
+    output wire           cache_data_clean_req_o,    // Registered level, four-phase with cache_data_clean_ack_i: a FENCE.I asks the data side to write back its dirty lines (raised with every older load/store done, while the ack is low; dropped when the ack is seen)
+    input  wire           cache_data_clean_ack_i,    // 1: the clean is done (held until the request drops); FENCE.I waits for it. Tie to cache_data_clean_req_o when the data side never holds dirty lines
+    output wire           cache_data_wfi_clean_o,    // Registered level: the hart sleeps in WFI with both buses drained (the hclk_en_o gating condition; falls one cycle after the wake); a write-back data cache may clean its dirty lines meanwhile
+
 // INTERFACE TO CUSTOM CSR REGISTERS
     input  wire    [31:0] ccsr_rdata_i,              // Read data from custom CSR registers (sampled when ccsr_reg_sel_o is non-zero). When CCSR_EN=0 the custom-CSR interface is absent: tie this input to 0 (don't-care, never sampled).
     output wire    [10:0] ccsr_bank_o,               // CSR address bank select for custom register decoding
     output wire    [63:0] ccsr_reg_sel_o,            // One-hot register select within the custom CSR bank
     output wire    [31:0] ccsr_wdata_o,              // Write data for custom CSR registers
     output wire           ccsr_wen_o,                // Write enable for custom CSR registers
+    output wire           ccsr_ren_o,                // Read enable: the access reads the selected register (low for CSRRW/CSRRWI with rd=x0, which must not cause a read side effect)
 
 // EXTERNAL INTERRUPT INPUTS                         // Level-sensitive except irq_s_software_i (see below) - drive synchronous to hclk_i.
     input  wire           irq_m_software_i,          // Machine software interrupt (MSIP, MIP[3]);    connect to ACLINT MSWI register output for this hart
@@ -179,6 +188,15 @@ parameter                 DEBUG_EN            =  0;  // External debug support (
 //--------------------------------------------------------------------------------------------------------------
 parameter                 DM_TRIGGER_NR       =  0;  // Number of Sdtrig hardware triggers (0-8, 0 = no triggers)
                                                      // (only meaningful when DEBUG_EN = 1)
+//--------------------------------------------------------------------------------------------------------------
+parameter                 CACHE_IF_EN         =  0;  // Cache sideband (cache_inst_discard_o, cache_inst_inval_o, cache_data_wbuf_empty_i,
+                                                     //   cache_data_clean_req_o / cache_data_clean_ack_i, cache_data_wfi_clean_o):
+                                                     //   0 = absent (outputs tied 0, inputs ignored)
+                                                     //   1 = present (FENCE.I and FENCE with a write predecessor wait
+                                                     //       for cache_data_wbuf_empty_i; FENCE.I also completes the
+                                                     //       clean handshake, pulses cache_inst_inval_o and refetches
+                                                     //       one cycle later; cache_data_wfi_clean_o is high while
+                                                     //       the hart sleeps in WFI)
 //=================================================================================================================
 
 
@@ -311,6 +329,7 @@ localparam                DM_TRIGGER_EN            = DEBUG_EN_PROC & (DM_TRIGGER
                                                                                                         // of DM_TRIGGER_NR).
 
 localparam                SINGLE_CYCLE_BRANCH_PROC = (SINGLE_CYCLE_BRANCH != 0)  ? 1'b1 : 1'b0;         // Clamp to 1-bit boolean
+localparam                CACHE_IF_EN_PROC         = (CACHE_IF_EN         != 0)  ? 1'b1 : 1'b0;         // Clamp to 1-bit boolean
 
 localparam          [4:0] PMP_NR_PROC              = (PMP_NR >= 16) ? 5'd16 :
                                                      (PMP_NR >=  8) ? 5'd8  :
@@ -327,7 +346,7 @@ localparam          [2:0] B_EXT_LEVEL_PROC         = (B_EXTENSION   <  0) ? 3'd0
 // PATCH when nothing did (RTL cleanup, lint fix, synthesis-only tweak). The arch-test
 // configs declare the same value (IMP_ID_VALUE / platform.impid) and must move with it.
 // mimpid[7:0] is reserved.
-localparam         [23:0] RTL_VERSION              = 24'h010001;
+localparam         [23:0] RTL_VERSION              = 24'h010100;
 
 
 
@@ -359,10 +378,6 @@ wire                [4:0] id_reg_src1_sel;
 wire               [31:0] id_reg_src1_rdata_w_fwd;
 wire                [4:0] id_reg_src2_sel;
 wire               [31:0] id_reg_src2_rdata_w_fwd;
-wire                [4:0] id_branch_rs1_fast_sel;
-wire               [31:0] id_branch_rs1_rdata_w_fwd;
-wire                [4:0] id_branch_rs2_fast_sel;
-wire               [31:0] id_branch_rs2_rdata_w_fwd;
 
 // Interface to the ALU
 wire                [4:0] ex_dec_alu_mode;
@@ -381,7 +396,7 @@ wire                      ex_alu_ready;
 // Interface to the Register bank for the Load-Store unit
 wire               [31:0] wb_load_reg_dest_wdata;
 wire                      wb_load_reg_dest_wr;
-wire                [4:0] ex_reg_src1_sel;
+wire               [31:0] ex_ldst_base;
 wire               [31:0] ex_reg_src1_rdata_wo_fwd;
 wire                [4:0] ex_reg_src2_sel;
 wire               [31:0] ex_reg_src2_rdata_wo_fwd;
@@ -401,7 +416,6 @@ wire                      if_stop_cmd;
 // Interface to the Load-Store unit
 wire                      ex_ldst_ready;
 wire                      ex_ldst_ready_fetch;
-wire                      ex_ldst_unresolved;
 wire                      ex_pmp_refetch;
 wire                      wb_ldst_ready;
 wire                      wb_dph_ongoing;
@@ -548,6 +562,7 @@ wire                [1:0] data_htrans;
 // Instruction retired (from decoder, for minstret)
 wire                      id_inst_retired;
 wire                [7:0] id_hpm_events;
+wire                      debug_halted;
 
 // Data address pipeline for MTVAL save
 wire               [31:0] wb_data_addr;
@@ -567,7 +582,8 @@ wire                      wb_uop_jt_sourced;
 arv_fetch #(.ARST_EN             (ASYNC_RST_EN_PROC       ),
             .PMP_NR              (PMP_NR_PROC             ),
             .C_EXT_EN            (C_EXT_EN                ),
-            .SINGLE_CYCLE_BRANCH (SINGLE_CYCLE_BRANCH_PROC)) arv_fetch_inst (
+            .SINGLE_CYCLE_BRANCH (SINGLE_CYCLE_BRANCH_PROC),
+            .CACHE_IF_EN         (CACHE_IF_EN_PROC        )) arv_fetch_inst (
 
 // AHB CLOCK & RESET
     .hclk_i                             ( hclk_i                           ),
@@ -615,7 +631,9 @@ arv_fetch #(.ARST_EN             (ASYNC_RST_EN_PROC       ),
     .id_excp_inst_access_fault_o        ( id_excp_inst_access_fault        ),
     .id_inst_fault_addr_o               ( id_inst_fault_addr               ),
     .if_excp_inst_address_misaligned_o  ( if_excp_inst_address_misaligned  ),
-    .init_pc_o                          ( init_pc                          )
+    .init_pc_o                          ( init_pc                          ),
+    .cache_inst_inval_i                 ( cache_inst_inval_o               ),
+    .cache_inst_discard_o               ( cache_inst_discard_o             )
 
 );
 
@@ -643,7 +661,8 @@ arv_decode #(.ARST_EN(ASYNC_RST_EN_PROC),
              .PMP_NR      (PMP_NR_PROC      ),
              .TRIGGER_EN  (DM_TRIGGER_EN    ),
              .SU_MODE_EN  (SU_MODE_EN_PROC  ),
-             .ZIHPM_NR    (ZIHPM_NR_PROC    )) arv_decode_inst (
+             .ZIHPM_NR    (ZIHPM_NR_PROC    ),
+             .CACHE_IF_EN (CACHE_IF_EN_PROC )) arv_decode_inst (
 
 // AHB CLOCK & RESET
     .hclk_i                             ( hclk_i                           ),
@@ -665,12 +684,8 @@ arv_decode #(.ARST_EN(ASYNC_RST_EN_PROC),
 // INTEGER REGISTER READ DURING DECODE PHASE (FOR ALU & BRANCHES)
     .id_reg_src1_rdata_w_fwd_i          ( id_reg_src1_rdata_w_fwd          ),
     .id_reg_src2_rdata_w_fwd_i          ( id_reg_src2_rdata_w_fwd          ),
-    .id_branch_rs1_rdata_w_fwd_i        ( id_branch_rs1_rdata_w_fwd        ),
-    .id_branch_rs2_rdata_w_fwd_i        ( id_branch_rs2_rdata_w_fwd        ),
     .id_reg_src1_sel_o                  ( id_reg_src1_sel                  ),
     .id_reg_src2_sel_o                  ( id_reg_src2_sel                  ),
-    .id_branch_rs1_fast_sel_o           ( id_branch_rs1_fast_sel           ),
-    .id_branch_rs2_fast_sel_o           ( id_branch_rs2_fast_sel           ),
 
 // JALR SHADOW REGISTER
     .id_jalr_shadow_rdata_i             ( id_jalr_shadow_rdata             ),
@@ -679,7 +694,7 @@ arv_decode #(.ARST_EN(ASYNC_RST_EN_PROC),
     .ex_uop_ret_branch_o                ( ex_uop_ret_branch                ),
 
 // INTEGER REGISTER READ DURING EXECUTION PHASE (FOR LOAD-STORE)
-    .ex_reg_src1_sel_o                  ( ex_reg_src1_sel                  ),
+    .ex_ldst_base_o                     ( ex_ldst_base                     ),
     .ex_reg_src2_sel_o                  ( ex_reg_src2_sel                  ),
 
 // INTEGER REGISTER WRITE
@@ -754,7 +769,11 @@ arv_decode #(.ARST_EN(ASYNC_RST_EN_PROC),
     .id_inst_retired_o                  ( id_inst_retired                  ),
 
 // HPM PIPELINE EVENTS
-    .id_hpm_events_o                    ( id_hpm_events                    )
+    .id_hpm_events_o                    ( id_hpm_events                    ),
+    .cache_data_wbuf_empty_i            ( cache_data_wbuf_empty_i          ),
+    .cache_data_clean_req_o             ( cache_data_clean_req_o           ),
+    .cache_data_clean_ack_i             ( cache_data_clean_ack_i           ),
+    .cache_inst_inval_o                 ( cache_inst_inval_o               )
 
 );
 
@@ -907,18 +926,13 @@ arv_int_registers #(.ARST_EN(ASYNC_RST_EN_PROC),
 // REGISTER READ DURING DECODE PHASE (FOR ALU & BRANCHES)
     .id_reg_src1_sel_i                  ( id_reg_src1_sel                  ),
     .id_reg_src2_sel_i                  ( id_reg_src2_sel                  ),
-    .id_branch_rs1_fast_sel_i           ( id_branch_rs1_fast_sel           ),
-    .id_branch_rs2_fast_sel_i           ( id_branch_rs2_fast_sel           ),
     .id_reg_src1_rdata_w_fwd_o          ( id_reg_src1_rdata_w_fwd          ),
     .id_reg_src2_rdata_w_fwd_o          ( id_reg_src2_rdata_w_fwd          ),
-    .id_branch_rs1_rdata_w_fwd_o        ( id_branch_rs1_rdata_w_fwd        ),
-    .id_branch_rs2_rdata_w_fwd_o        ( id_branch_rs2_rdata_w_fwd        ),
 
 // REGISTER READ DURING EXECUTION PHASE (FOR LOAD-STORE AND UOP SEQUENCER)
     .ex_uop_src1_sel_i                  ( ex_uop_src1_sel                  ),
     .id_uop_src1_sel_i                  ( id_uop_src1_sel                  ),
     .ex_uop_src2_sel_i                  ( ex_uop_src2_sel                  ),
-    .ex_reg_src1_sel_i                  ( ex_reg_src1_sel                  ),
     .ex_reg_src2_sel_i                  ( ex_reg_src2_sel                  ),
     .ex_reg_src1_rdata_wo_fwd_o         ( ex_reg_src1_rdata_wo_fwd         ),
     .ex_reg_src2_rdata_wo_fwd_o         ( ex_reg_src2_rdata_wo_fwd         ),
@@ -973,7 +987,8 @@ arv_csr_top #(.ARST_EN(ASYNC_RST_EN_PROC       ),
               .RTL_VERSION         (RTL_VERSION             ),
               .C_EXT_LEVEL         (C_EXT_LEVEL_PROC        ),
               .B_EXT_LEVEL         (B_EXT_LEVEL_PROC        ),
-              .PMP_NR              (PMP_NR_PROC             )) arv_csr_top_inst (
+              .PMP_NR              (PMP_NR_PROC             ),
+              .CACHE_IF_EN         (CACHE_IF_EN_PROC        )) arv_csr_top_inst (
 
 // AHB CLOCK & RESET
     .hclk_i                             ( hclk_i                           ),
@@ -994,6 +1009,7 @@ arv_csr_top #(.ARST_EN(ASYNC_RST_EN_PROC       ),
     .ccsr_reg_sel_o                     ( ccsr_reg_sel_o                   ),
     .ccsr_wdata_o                       ( ccsr_wdata_o                     ),
     .ccsr_wen_o                         ( ccsr_wen_o                       ),
+    .ccsr_ren_o                         ( ccsr_ren_o                       ),
 
 // INTERFACE TO INSTRUCTION FETCH AND INST DECODER
     .id_opcode_mret_i                   ( id_opcode_mret                   ),
@@ -1043,7 +1059,6 @@ arv_csr_top #(.ARST_EN(ASYNC_RST_EN_PROC       ),
 // PIPELINE READY SIGNALS (FOR DRAIN DETECTION)
     .ex_alu_ready_i                     ( ex_alu_ready                     ),
     .ex_ldst_ready_i                    ( ex_ldst_ready                    ),
-    .ex_ldst_unresolved_i               ( ex_ldst_unresolved               ),
     .ex_pmp_refetch_i                   ( ex_pmp_refetch                   ),
     .ex_uop_has_branch_i                ( ex_uop_has_branch                ),
     .ex_uop_ready_i                     ( ex_uop_ready                     ),
@@ -1133,10 +1148,15 @@ arv_csr_top #(.ARST_EN(ASYNC_RST_EN_PROC       ),
     .debug_issue_hold_o                 ( debug_issue_hold                 ),
     .debug_ebreak_cfg_o                 ( debug_ebreak_cfg                 ),
     .trig_break_issue_kill_o            ( trig_break_issue_kill            ),
-    .debug_halted_o                     ( dbg_halted_o                     ),
+    .debug_halted_o                     ( debug_halted                     ),
     .debug_stoptime_o                   ( dbg_stoptime_o                   )
 
 );
+
+// The halted status leaves the core from a flop: internally it follows
+// data_hready_i, which a cache drives late. The Debug Module reads it directly.
+arv_dff #(.WIDTH(1), .ARST_EN(ASYNC_RST_EN_PROC)) u_dbg_halted (
+                .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(debug_halted), .q_o(dbg_halted_o));
 
 
 //////======================================================================================================================//////
@@ -1165,7 +1185,7 @@ if (DEBUG_EN_PROC) begin : g_debug_dm
         .dmi_pslverr_o                  ( dmi_pslverr_o                      ),
         .dm_haltreq_o                   ( dm_haltreq                         ),
         .dm_resumereq_o                 ( dm_resumereq                       ),
-        .hart_halted_i                  ( dbg_halted_o                       ),
+        .hart_halted_i                  ( debug_halted                       ),
         .hart_debug_mode_i              ( dbg_debug_mode_o                   ),
         .dm_ndmreset_o                  ( dbg_ndmreset_o                     ),
         .dm_resethaltreq_o              ( dm_resethaltreq                    ),
@@ -1336,8 +1356,8 @@ arv_load_store #(.ARST_EN(ASYNC_RST_EN_PROC),
 // OPERANDS (FROM REGISTER AND DECODER)
     .ex_store_reg_wdata_i               ( ex_reg_src2_rdata_wo_fwd         ),
     .ex_store_reg_wdata_sel_i           ( ex_reg_src2_sel                  ),
+    .ex_ldst_base_i                     ( ex_ldst_base                     ),
     .ex_ldst_reg_addr_i                 ( ex_reg_src1_rdata_wo_fwd         ),
-    .ex_ldst_reg_addr_sel_i             ( ex_reg_src1_sel                  ),
     .ex_ldst_op_immediate_i             ( ex_operand2                      ),
 
 // REGISTER WRITE DATA
@@ -1354,7 +1374,6 @@ arv_load_store #(.ARST_EN(ASYNC_RST_EN_PROC),
     .ex_reg_dest_sel_mux_i              ( ex_reg_dest_sel_mux              ),
     .ex_ldst_ready_o                    ( ex_ldst_ready                    ),
     .ex_ldst_ready_fetch_o              ( ex_ldst_ready_fetch              ),
-    .ex_ldst_unresolved_o               ( ex_ldst_unresolved               ),
     .wb_ldst_ready_o                    ( wb_ldst_ready                    ),
 
 // INTERFACE TO UOP SEQUENCER
@@ -1434,6 +1453,15 @@ wire     dmi_keepalive      =  DEBUG_EN_PROC & dmi_psel_i;
 wire     sba_keepalive      =  DEBUG_EN_PROC & dm_sb_busy;
 
 assign   hclk_en_o          =  wfi_wakeup_live | ~wfi_sleep_safe_r | dmi_keepalive | sba_keepalive;
+
+// The same sleep condition, to the data cache: it may clean its dirty lines while the hart sleeps
+generate
+if (CACHE_IF_EN_PROC) begin : g_wfi_clean
+    assign cache_data_wfi_clean_o = wfi_sleep_safe_r;
+end else begin : g_no_wfi_clean
+    assign cache_data_wfi_clean_o = 1'b0;
+end
+endgenerate
 
 // Data AHB bus arbitration between the hart's LSU and the Debug Module's System Bus Access
 // (SBA) master, so SBA works with the hart halted OR running.

@@ -26,20 +26,25 @@ RTL looks the way it does. For port-level integration, see
 5. [Register File (`arv_int_registers.v`)](#5-register-file-arv_int_registersv)
 6. [ALU and MUL/DIV (`arv_alu.v`, `arv_alu_muldiv.v`)](#6-alu-and-muldiv-arv_aluv-arv_alu_muldivv)
 7. [Load/Store Unit (`arv_load_store.v`)](#7-loadstore-unit-arv_load_storev)
+   - [7a. PMP Checkers (`arv_pmp_check.v`)](#7a-pmp-checkers-arv_pmp_checkv)
 8. [CSR Subsystem (`arv_csr_*.v`)](#8-csr-subsystem-arv_csr_v)
 9. [UOP Sequencer (`arv_uop_sequencer.v`)](#9-uop-sequencer-arv_uop_sequencerv)
 10. [Critical Paths](#10-critical-paths)
 11. [Configuration Parameter Effects](#11-configuration-parameter-effects)
 12. [Reset, Clocking, and WFI Power-Down](#12-reset-clocking-and-wfi-power-down)
 13. [External Debug (`DEBUG_EN`)](#13-external-debug-debug_en)
+14. [RTL Coding Style](#14-rtl-coding-style)
 
 ---
 
 ## 1. Top-Level Block Diagram
 
-![aRVern top-level block diagram](img/microarchitecture.svg)
+![aRVern top-level block diagram](img/microarchitecture.svg "interactive:core-map")
 
-- **Fetch** (`arv_fetch`) — drives the instruction AHB master, holds the
+*On the [documentation website](https://arvern-silicon.com/docs/core/microarchitecture/) this diagram is interactive: hover a block to see its role
+and section, or light the path of an instruction class.*
+
+- **Fetch** (`arv_fetch`) — drives the instruction AHB port, holds the
   speculative `if_pc`, buffers parcels for compressed-instruction alignment, and
   applies the branch / trap / return redirect. The *Instruction AHB* port and the
   *branch / trap redirect* arrow attach here. See §3.
@@ -52,13 +57,13 @@ RTL looks the way it does. For port-level integration, see
   LSU, and CSR each drive a writeback port. See §5.
 - **ALU** (`arv_alu`) — combinational base + B-extension ALU; it absorbs
   `arv_alu_muldiv` (M / Zmmul) when `M_EXTENSION ≥ 1`. See §6.
-- **LSU** (`arv_load_store`) — the load/store unit and data AHB master: address /
+- **LSU** (`arv_load_store`) — the load/store unit and data AHB manager: address /
   size / write-data generation, load extract-and-extend, and misalignment /
   access-fault detection. The *Data AHB* port attaches here. See §7.
 - **CSR subsystem** (`arv_csr_top`) — the six-block fan-in / read-mux
   composition over `arv_csr_traps`, `arv_csr_pmp` (PMP state, `PMP_NR>0`),
   `arv_csr_cntr` (Zicntr), `arv_csr_hpm` (Zihpm), `arv_csr_ids`, and
-  `arv_debug_trigger` (Sdtrig, when `DEBUG_EN=1`), plus the optional `ccsr_*`
+  `arv_debug_trigger` (Sdtrig, when `DEBUG_EN=1` and `DM_TRIGGER_NR>0`), plus the optional `ccsr_*`
   *Custom CSR* port. `arv_csr_debug` (dcsr/dpc) nests under `arv_csr_traps`.
   The *IRQs + NMI* inputs and the *Zicntr time* port land here; the trap
   controller drives the branch redirect, the WFI gate (`hclk_en_o`), and
@@ -72,12 +77,12 @@ Twenty-one RTL files under `rtl/verilog/`:
 | File | Role |
 |---|---|
 | `arvern.v` | Top — wires all submodules + parameter sanitisation (`*_USE` / `*_PROC` localparams + `$fatal` range checks) |
-| `arv_fetch.v` | Instruction fetch + speculative prefetch + AHB master |
+| `arv_fetch.v` | Instruction fetch + speculative prefetch + AHB manager |
 | `arv_decode.v` | Unified RV32I + compressed decoder, branch-target ALU, pipeline stall control |
 | `arv_int_registers.v` | Integer register file (32 or 16 regs) + JALR shadow register |
 | `arv_alu.v` | ALU (base + B-extension) |
 | `arv_alu_muldiv.v` | M / Zmmul (multiplier + optional divider) |
-| `arv_load_store.v` | LSU + data-bus AHB master |
+| `arv_load_store.v` | LSU + data-bus AHB manager |
 | `arv_csr_top.v` | CSR address bank decode + read mux + write-data composition |
 | `arv_csr_traps.v` | mstatus/mie/mip/mtvec/mepc/mcause/mtval + S-mode shadows + mideleg/medeleg + trap FSM + IRQ/NMI prioritisation + WFI sleep + lockup detection + IRQ kill |
 | `arv_csr_pmp.v` | PMP entry state (`pmpcfg*` / `pmpaddr*`) + Smepmp `mseccfg(h)`: WARL, lock semantics, MML write restriction — state only, no matching. See §7a |
@@ -87,8 +92,8 @@ Twenty-one RTL files under `rtl/verilog/`:
 | `arv_csr_ids.v` | mvendorid / marchid / mimpid / mhartid / misa |
 | `arv_uop_sequencer.v` | Zcmp / Zcmt micro-op sequencing |
 | `arv_csr_debug.v` | Hart-side external debug (`DEBUG_EN`): dcsr/dpc + debug-mode FSM. See §13 |
-| `arv_debug_dm.v` | Debug Module: DMI APB4 slave + abstract command engine + GPR/CSR side-ports. See §13 |
-| `arv_debug_sba.v` | System Bus Access AHB-Lite master (child of the DM). See §13 |
+| `arv_debug_dm.v` | Debug Module: DMI APB4 completer + abstract command engine + GPR/CSR side-ports. See §13 |
+| `arv_debug_sba.v` | System Bus Access AHB-Lite manager (child of the DM). See §13 |
 | `arv_debug_trigger.v` | Sdtrig `mcontrol6` triggers (`DM_TRIGGER_NR`). See §13 |
 | `arv_dff.v` | Shared D-flop primitive — build-time async/sync reset select (`ASYNC_RST_EN`); used by the core's sequential logic |
 | `arv_dff_sinit.v` | D-flop primitive with a synchronous soft-init (for `dmactive`-cleared DM state). See §13 |
@@ -96,6 +101,52 @@ Twenty-one RTL files under `rtl/verilog/`:
 ---
 
 ## 2. Pipeline
+
+### How a pipeline works
+
+<details>
+<summary>New to pipelines? Why overlap instructions</summary>
+
+Every instruction goes through the same steps: fetch it from memory, decode it and
+read its operands, execute it and, for a load or a store, access memory. A processor
+that finished one instruction before starting the next would leave most of its
+hardware idle most of the time. A pipeline overlaps the steps, like a laundry with a
+washer and a dryer: while one instruction executes, the next one is decoded and the
+one after it is fetched. Each instruction still takes several cycles, but when nothing
+stalls one finishes every cycle.
+
+</details>
+
+aRVern has four stages. **IF** fetches the instruction, **ID** decodes it and reads its
+operands, **EX** computes (the ALU, the multiplier, the address of a load or a store)
+and **WB** receives a load's data or sends a store's. An ALU result is written from EX:
+only loads and stores reach WB.
+
+Overlapping instructions creates *hazards*: an instruction may need a result that is
+not written yet, and the next instruction to fetch may depend on a branch. aRVern
+handles them as follows:
+
+- **Forwarding.** A result computed in EX goes straight to the instruction behind it
+  in ID (EX→ID bypass), and a load's data from WB (WB→ID bypass): dependent ALU
+  instructions run back to back.
+- **Load-use: one bubble.** A loaded value only exists in WB, so an instruction that
+  computes with it right after the load waits one cycle in ID. A store of that value
+  (as its data, not its address) does not wait: the LSU takes it directly.
+- **Branch targets are computed in ID.** Every branch is dispatched as taken and its
+  target fetched at once: no bubble with `SINGLE_CYCLE_BRANCH = 1`, one with `0`. The
+  comparison runs in EX one cycle later; a not-taken branch costs at most the one
+  fetch slot it borrowed ([§3](#3-fetch-arv_fetchv)).
+- **Multi-cycle units.** A multiply or divide of more than one cycle holds the
+  instructions behind it in ID.
+
+![Animation of the aRVern pipeline: instructions move through IF, ID, EX and WB one cycle at a time; an instruction using a loaded value waits one cycle in ID, and a taken branch fetches its target without a bubble](anim/pipeline.gif "interactive:pipeline")
+
+*On the [documentation website](https://arvern-silicon.com/docs/core/microarchitecture/) this animation is interactive: step through four short
+programs, and change `SINGLE_CYCLE_BRANCH` and the multiplier latency.*
+
+The rest of this section and §3–§6 describe the stages and the hazard logic in detail.
+
+### The aRVern pipeline
 
 Classic single-issue, in-order 4-stage RISC pipeline:
 
@@ -112,10 +163,10 @@ path; the regfile has two write ports (`ex_reg_dest_wdata`, `wb_reg_dest_wdata`
 
 | Class | Resolves / commits in | Notes |
 |---|---|---|
-| Branch / jump | ID | target on `inst_haddr_o` from the decode stage (§4) |
+| Branch / jump | ID (target), EX (direction of a conditional branch) | target on `inst_haddr_o` from the decode stage (§4); a conditional branch is dispatched as taken and confirmed or cancelled one cycle later from EX (§3) |
 | ALU / CSR | EX | regfile write from EX; effectively 3 stages |
 | Load | WB | `data_hrdata_i` sampled in WB, regfile write from WB |
-| Store | WB (no regfile write) | `data_hwdata_o` driven in WB; both directions take their access-fault sample there (`dph_error → wb_excp_*_access_fault_o`) |
+| Store | WB (no regfile write) | `data_hwdata_o` driven in WB; both directions take their bus-error sample there (`dph_error → wb_bus_error_load_o` / `wb_bus_error_store_o`, the resumable bus-error NMI of §7; access faults 5/7 come from the PMP check in EX) |
 
 **Hazards** are handled by stall-and-bypass: ID stalls when a producer in EX
 hasn't committed yet, and a small bypass network forwards EX/WB results to
@@ -126,7 +177,7 @@ load, then takes the WB→ID bypass):
 ```
 cyc:      0    1    2    3    4
 lw  x5    IF   ID   EX   WB              ; load result committed at WB (cyc 3)
-add x5..       IF   ID   ID   EX   WB    ; ID held 1 cycle, then bypasses WB→ID
+add x5..       IF   ID   ID   EX         ; ID held 1 cycle, then bypasses WB→ID; result written from EX
 ```
 
 **Branch resolution** happens in ID in both `SINGLE_CYCLE_BRANCH` settings —
@@ -154,7 +205,7 @@ clock-domain crossing — see §12.
 
 ### Responsibilities
 
-- Drive the instruction AHB master (`inst_h*`).
+- Drive the instruction AHB port (`inst_h*`).
 - Maintain the speculative `if_pc` register.
 - Buffer pre-fetched parcels (for C-extension half-word alignment) in
   `inst_buf[]` / `inst_buf_valid[]`.
@@ -177,8 +228,10 @@ the target and the in-flight speculative result is discarded in the fetch unit
 
 Every conditional branch is dispatched as **taken**: in its dispatch cycle the
 target goes out on `inst_haddr_o` (zero bubble with `SINGLE_CYCLE_BRANCH = 1`)
-while the comparison runs in parallel in ID and is registered. One cycle later
-`id_branch_cancel_o = id_branch_dispatch_reg & ~id_branch_taken_reg` tells the
+and its operands (forwarded) go into the EX operand flops, like any ALU operation
+(`c.beqz`/`c.bnez` compare against zero). One cycle later the comparison runs from
+those flops in EX, and
+`id_branch_cancel_o = id_branch_dispatch_reg & ~ex_branch_taken` tells the
 fetch unit which way it went:
 
 - **Taken** (`branch_confirmed`): the instruction buffer is invalidated
@@ -237,8 +290,8 @@ block above the assignment for the full rationale.
 
 ### The unified decoder
 
-An important choice in arvern: **compressed and
-32-bit instructions are decoded in one pass**, not via a translate stage. The
+An important choice in aRVern: **compressed and
+32-bit instructions are decoded in one pass**, not through a translation stage. The
 opcode/funct fields, register selectors, and immediates are extracted **in
 parallel** from both formats; a small final mux (`id_use_std_path` /
 `id_use_c_path`) picks the right one.
@@ -282,6 +335,7 @@ assign id_instruction_request_o = ~(fetch_stall_from_ex        |   // wait state
                                     fetch_stall_from_opimm     |
                                     fetch_stall_from_opreg     |
                                     fetch_stall_from_csr       |
+                                    fetch_stall_from_ldst      |   // load/store base: load-use
                                     fetch_stall_from_uop       |   // Zcmp: sp hazard
                                     fetch_stall_from_fence     |   // FENCE with I/O bits: drain LSU
                                     fetch_stall_from_fence_i   |   // FENCE.I: drain LSU
@@ -294,8 +348,11 @@ assign id_instruction_request_o = ~(fetch_stall_from_ex        |   // wait state
                                     trig_break_issue_kill_eff  );  // Sdtrig execute-break kill
 ```
 
-Loads and stores do not stall in ID: their operands are consumed in EX and the
-hazard is handled inside the LSU. A reduced form, `id_request_fast` (the
+A load or store reads its base register in ID, with forwarding, like an ALU
+operand: it stalls in ID only behind a load producing that base (one bubble).
+The store data is read from the register file in EX; a store of the value the
+load ahead of it is still returning takes that data inside the LSU, without a
+bubble. A reduced form, `id_request_fast` (the
 flop-sourced terms only — no operand-hazard comparators), qualifies
 `id_branch_detect_o` so the full NOR stays off the critical loop (§10).
 
@@ -303,7 +360,7 @@ flop-sourced terms only — no operand-hazard comparators), qualifies
 dispatches and isn't the UOP-final-branch shadow cycle:
 
 ```verilog
-assign id_inst_retired_o = id_instruction_request_o
+assign id_inst_retired_o = id_dispatch
                          & id_instruction_valid_i
                          & ~ex_uop_has_branch;   // arv_decode.v
 ```
@@ -311,6 +368,11 @@ assign id_inst_retired_o = id_instruction_request_o
 The `~ex_uop_has_branch` form also covers `C_EXTENSION = 0`, where an
 `inst[1:0] != 2'b11` encoding matches neither path enable but must still count
 as retired before its illegal-instruction trap un-retires it.
+
+`arv_csr_cntr.v` registers the pulse, so an instruction is counted in its first
+EX cycle: the cycle in which a CSR instruction reads or writes `minstret`. A read
+therefore returns the count of the instructions before it, and a write replaces
+the writer's own count (the written value holds after the writer, Priv 3.1.11).
 
 ### Branch-target computation
 
@@ -383,13 +445,13 @@ design exposes several:
 | Read-port pair | Output | Forwarded? | Consumer |
 |---|---|:---:|---|
 | ID operands | `id_reg_src1/2_rdata_w_fwd_o` | yes | ALU / CSR / LSU operands |
-| Branch operands | `id_branch_rs1/2_rdata_w_fwd_o` | yes | branch condition + branch-target path (§10) |
-| EX operands | `ex_reg_src1/2_rdata_wo_fwd_o` | no | execute-stage committed-state reads |
+| EX operands | `ex_reg_src1/2_rdata_wo_fwd_o` | no | store data (src2) and the Zcmp push/pop `sp` base (src1, a direct `sp` tap) |
 | JALR shadow | `id_jalr_shadow_rdata_o` | special | JALR target (below) |
 
-The **separate branch read port** is what lets the branch-target adder run off
-the register file in parallel with the ALU operand path — central to the
-single-cycle-branch critical path (§10).
+A conditional branch needs no read port of its own: its operands travel through
+the ID operand port into the EX operand flops, and the direction is resolved from
+there (§3). The branch target (PC + immediate) never reads the register file; JALR
+uses the shadow below.
 
 **Two write data sources, muxed per register.** Each register's next-state mux
 selects an EX-stage commit (`ex_reg_dest_wdata` — ALU/CSR results) or a WB-stage
@@ -418,7 +480,8 @@ ID-read rs1 → register-file read → JALR address compute → inst_haddr
 
 To break this, aRVern keeps a **shadow register** (`u_shadow_sel` /
 `u_shadow_rdata`, both `arv_dff`) mirroring the rs1 of the most recent
-JALR — or `x1` after a `CM.POPRET`. When the decoder issues a JALR whose
+JALR — or `x1` after a `CM.POPRET` or an EX-stage write to `x1` (in practice
+the link of a call, so the callee's `ret` hits after an indirect call). When the decoder issues a JALR whose
 `rs1 == shadow_sel`, the *shadow's contents* drive the JALR target
 *combinationally*, bypassing the regfile read. On a JALR whose `rs1 ≠
 shadow_sel` the pipeline stalls one cycle (`fetch_stall_from_jalr`) while
@@ -479,6 +542,11 @@ is controlled by `MUL_TYPE` and `DIV_TYPE`:
 | 2 | Radix-4 | 17 |
 | 3 | Radix-2 | 33 |
 
+The divider counts are maxima: leading zero bytes of the dividend (9-bit
+groups for radix-8) are skipped, so a short dividend takes 9 / 6 / 3 cycles
+(radix-8), 13 / 9 / 5 (radix-4) or 25 / 17 / 9 (radix-2). A divide by zero
+takes the full count.
+
 The multi-cycle implementations stall ID until done. A kill can abort a
 multi-cycle op mid-flight — `mepc` names the op and it is replayed after
 `MRET` (the LSU/regfile state is unchanged because the op never committed).
@@ -498,19 +566,21 @@ restarted op until it completes. The UOP kill (§9) has the same shape with
 
 ## 7. Load/Store Unit (`arv_load_store.v`)
 
-The LSU sits between ID and the data AHB master. It:
+The LSU sits between ID and the data AHB port. It:
 
 - Generates `data_haddr_o` / `data_hwrite_o` / `data_hsize_o` from the load/store
   instruction (`LB/LH/LW/SB/SH/SW`).
-- Drives `data_hwdata_o` with the store data on its natural byte lane.
+- Drives `data_hwdata_o` with the store data replicated on every byte lane
+  (`{4{byte}}`, `{2{halfword}}`); `data_haddr_o[1:0]` and `data_hsize_o` select
+  the lane.
 - Receives `data_hrdata_i` and extracts/extends (zero/sign) the loaded
   byte/halfword/word.
 - Detects address misalignment combinationally and produces
-  `excp_load_address_misaligned` / `excp_store_address_misaligned`.
+  `ex_excp_load_address_misaligned_o` / `ex_excp_store_address_misaligned_o`.
 - Tracks the in-flight posted store's data phase and reports `data_hresp_i` errors as a
   resumable NMI, not as a synchronous exception.
 - Checks every access against PMP (`PMP_NR > 0`) and produces
-  `excp_load_access_fault` / `excp_store_access_fault` (causes 5 / 7) from that check.
+  `ex_excp_load_access_fault_o` / `ex_excp_store_access_fault_o` (causes 5 / 7) from that check.
 - Carries the MPRV-aware effective privilege through to `data_hprot_o` /
   `data_hsmode_o`.
 
@@ -585,7 +655,7 @@ that read is the non-resumable `cm.jt` case of `spec_compliance_notes.md`.
 
 CSR access is decoded centrally in `arv_csr_top.v`, which fans out to six
 specialised modules (`arv_csr_pmp` only when `PMP_NR>0`, `arv_debug_trigger`
-only when `DEBUG_EN=1`):
+only when `DEBUG_EN=1` and `DM_TRIGGER_NR>0`):
 
 ```
 arv_csr_top.v
@@ -651,12 +721,10 @@ architectural read returned in `rd` still includes the external signal.
 
 All of this lives in `arv_csr_traps.v`.
 
-- **Acceptance.** An IRQ/NMI is latched only when no EX load/store has an
-  unresolved fault status — `async_detect = (irq_detect | nmi_detect) &
-  ~ex_ldst_unresolved_i`, where `ex_ldst_unresolved_o` (`arv_load_store.v`) is
-  high while the access's base register is still being produced by a WB load.
-  Once it resolves, a fault and the interrupt co-fire and the exception wins.
-  `trap_pending_set` is also blocked in the cycle of an xRET, an outgoing trap
+- **Acceptance.** A load/store reaches EX with its base already read, so its
+  fault status is known in its first EX cycle: a fault and an interrupt that
+  co-fire resolve as the exception. Inside a Zcmp/Zcmt sequence an IRQ/NMI is
+  latched only in the kill window (§9). `trap_pending_set` is also blocked in the cycle of an xRET, an outgoing trap
   redirect, or while halted.
 - **Drain.** A synchronous exception raised in stage *S* waits for the older
   stages: `pipeline_drained_for_id = ex_ready & wb_ready` (every EX unit + the
@@ -714,7 +782,11 @@ banks across the User / Supervisor / Machine RW and RO ranges. Bank 8
 CSRs (wired internally even when `CCSR_EN == 0`): 0x7FD–0x7FF (`marv_nmvec` /
 `marv_estat` / `marv_ctl`) and 0xFFC–0xFFF (`marv_epc` / `marv_eaddr` /
 `reset_vector` / `marv_cfg`). Those seven selects are masked off
-`ccsr_reg_sel_o`.
+`ccsr_reg_sel_o`. `ccsr_wen_o` follows the write rule (`disable_write`:
+`csrrs`/`csrrc` with `rs1 = x0`/`uimm = 0` do not write) and `ccsr_ren_o` the
+read rule (`disable_read`: `csrrw`/`csrrwi` with `rd = x0` do not read), so a
+peripheral register with a read side effect qualifies it with `ccsr_ren_o`. A
+debugger's abstract write is presented as a `csrrw` with `rd = x0`.
 
 ---
 
@@ -745,7 +817,8 @@ When `marv_ctl[1]` is set (see [§9 of traps doc](traps_and_interrupts.md#9-core
 in-flight push/pop sequence; an NMI does so regardless of `marv_ctl`
 (`trap_kill_uop_o`, same shape as the MUL/DIV kill in §6). The interrupt is
 latched mid-sequence only inside the kill window — a load/store still to be
-issued (`kill_window_o`: `uop_counter > 1`) — and only when the kill is
+issued (`kill_window_o`: `uop_counter > 1`, excluding the sequence's first
+cycle, where the counter still holds its idle value `4'hf`) — and only when the kill is
 allowed (`uop_async_ok` in `arv_csr_traps.v`). The latched request
 (`trap_kill_uop_hold_o`) stops the sequencer issuing new accesses and freezes
 its counter; an access still in a wait state is left on the bus until
@@ -785,7 +858,7 @@ A purely combinational loop from data-in to address-out, single cycle. This
 is **the critical path of the design** when enabled. The unified decoder's
 shallow-by-construction structure (§4, *The unified decoder*) keeps this cone
 close to a pure RV32I decoder's depth, but it remains the tallest combinational
-cone in the design in this mode. For synthesized area across configurations see
+cone in the design in this mode. For synthesised area across configurations see
 [`synthesis_guide.md` §2](synthesis_guide.md#2-area-results); for measured
 benchmark performance see [`benchmarking_guide.md`](benchmarking_guide.md).
 
@@ -837,6 +910,7 @@ How each parameter ripples through the microarchitecture:
 | `CCSR_EN = 1` | Exposes the `ccsr_*` external interface; minor extra logic in `arv_csr_top.v` to route reads/writes. |
 | `DEBUG_EN = 1` | Instantiates the whole external-debug subsystem (`arv_csr_debug`, `arv_debug_dm`, `arv_debug_sba`) + the second reset domain + the DMI/SBA ports. `0` leaves no debug logic in the netlist (all ports tied off). See §13. |
 | `DM_TRIGGER_NR` 0→8 | Number of Sdtrig `mcontrol6` triggers in `arv_debug_trigger.v` (each = comparator + tdata1/tdata2 CSRs). `0` (and always when `DEBUG_EN=0`) removes the module. See §13. |
+| `CACHE_IF_EN = 1` | Adds the cache sideband: FENCE.I runs the clean handshake and waits for the write buffer to drain, write-ordering FENCEs wait for it too, the fetch unit drives `cache_inst_discard_o`, decode pulses `cache_inst_inval_o`, and WFI drives `cache_data_wfi_clean_o`. `0` ties the outputs low and ignores the inputs. |
 | `SINGLE_CYCLE_BRANCH` 0/1 | See §10. |
 | `ASYNC_RST_EN` 1/0 | Selects asynchronous vs synchronous reset uniformly across every `arv_dff` in the core. See §12. |
 
@@ -913,7 +987,7 @@ and drops `hclk_en_o`:
 assign hclk_en_o = wfi_wakeup_live | ~wfi_sleep_safe_r | dmi_keepalive | sba_keepalive;   // arvern.v
 ```
 
-`wfi_sleep_safe_r` records that the core is safely parked (AHB masters drained);
+`wfi_sleep_safe_r` records that the core is safely parked (both AHB ports drained);
 `wfi_wakeup_live` (`wfi_wakeup_live_o`, `arv_csr_traps.v`, bypassing the
 registered `mip`) is a *combinational* wake, so the enable can re-assert even
 while the clock is gated. The sleep request itself is `id_wfi_active`
@@ -953,8 +1027,8 @@ regfile/CSR/LSU, not *stages* to the pipeline.
 | File | Role |
 |---|---|
 | `arv_csr_debug.v`     | dcsr/dpc, debug-mode entry/exit FSM, single-step, dpc capture, halt/resume handshake (hart reset domain) |
-| `arv_debug_dm.v`      | DMI APB4 slave, dmcontrol/dmstatus/abstractcs/command/data0, abstract command engine, GPR/CSR side-ports (DM reset domain) |
-| `arv_debug_sba.v`     | System Bus Access AHB-Lite master (child of the DM; DM reset domain) |
+| `arv_debug_dm.v`      | DMI APB4 completer, dmcontrol/dmstatus/abstractcs/command/data0, abstract command engine, GPR/CSR side-ports (DM reset domain) |
+| `arv_debug_sba.v`     | System Bus Access AHB-Lite manager (child of the DM; DM reset domain) |
 | `arv_debug_trigger.v` | Sdtrig `mcontrol6` triggers (execute + load/store match), `DM_TRIGGER_NR` of them (hart reset domain) |
 | `arv_dff_sinit.v`     | D-flop primitive with a synchronous soft-init input, for DM state that `dmactive` soft-resets |
 
@@ -965,17 +1039,17 @@ The reset domains are tabulated in §12.
 Debug halt does **not** freeze fetch. `arv_csr_debug` asserts
 `debug_issue_hold_o` into the decode stall arbiter (`fetch_stall_from_debug`,
 §4) — an issue-stall of the same kind WFI uses — and masks IRQs and keeps the
-clock alive. Resume is equally using existing logic: `arv_csr_debug` pulses
+clock alive. Resume also reuses existing logic: `arv_csr_debug` pulses
 `debug_resume_redirect_o` into the **trap-redirect mux** in `arv_csr_traps` (the
 same mux `mret`/`sret` use, §8), refetching from `dpc`. So neither entry nor exit
 needs a bespoke stall or flush.
 
-Entry sources, prioritised in the debug-mode FSM: external `haltreq`, `ebreak`
-(per-privilege `dcsr.ebreak{m,s,u}`, which masks the normal ebreak trap),
-single-step completion (`dcsr.step`), a trigger firing, and halt-on-reset
-(`resethaltreq` → halt out of reset with `dcsr.cause=5`). Debug entry is
-deferred by `entry_defer_i` while an EX load/store's fault status is
-unresolved (the same rule that gates IRQ/NMI acceptance, §8). During a
+Entry sources, in the priority order of the debug-mode FSM: halt-on-reset
+(`resethaltreq` → halt out of reset with `dcsr.cause=5`), external `haltreq`, a
+trigger firing, `ebreak` (per-privilege `dcsr.ebreak{m,s,u}`, which masks the
+normal ebreak trap), and single-step completion (`dcsr.step`). Debug entry is
+deferred by `entry_defer_i` while an older EX fault is pending or a UOP
+sequence is in flight. During a
 single-step with `dcsr.stepie=0`, IRQs and the NMI are masked at source
 (`dbg_step_no_irq`, `arv_csr_traps.v`).
 
@@ -1009,7 +1083,7 @@ no hazard — the reason the frozen-hart model is cheap:
 
 ### System Bus Access
 
-`arv_debug_sba` is an AHB-Lite master hung off the DM. Rather than add a third AHB
+`arv_debug_sba` is an AHB-Lite manager attached to the DM. Rather than add a third AHB
 port, it is **muxed onto the core's data AHB port** and arbitrates for it, with the
 hart halted or running: `dm_sb_gnt = dm_sb_req & data_hready_i & (data_htrans ==
 IDLE)` grants it a cycle where the LSU issues no address phase, the LSU then sees a
@@ -1031,7 +1105,7 @@ Mode with `dcsr.cause=2`, `action=0` → a breakpoint exception (`mcause=3`). It
 file (tselect/tdata1/tdata2/tinfo/tcontrol) is decoded through `arv_csr_top`; with
 `DM_TRIGGER_NR=0` the module and its CSRs collapse.
 
-Three reviewer facts: `tcontrol.MTE` is cleared on RNMI entry and restored by
+Three details that are easy to miss: `tcontrol.MTE` is cleared on RNMI entry and restored by
 `MNRET` (alongside the M-trap / `MRET` pair); `mcontrol6.s`/`.u` read 0 when
 `SU_MODE_EN=0`; data-value match (`select=1`) is not implemented (WARL 0).
 
@@ -1073,9 +1147,46 @@ terms to the WFI keep-alive (§12): a held `dmi_psel` (`dmi_keepalive =
 DEBUG_EN & dmi_psel_i`) ungates `hclk` so a DMI access can wake a WFI-sleeping
 hart, and an accepted SBA access (`sba_keepalive = DEBUG_EN & dm_sb_busy`)
 holds the clock until it completes — the debugger polls `sbbusy` after the DMI
-transaction has ended. Debug-active holds the enable while halted. The DTM must
+transaction has ended. No separate term is needed while halted: a
+halt clears the WFI state (`wfi_active_clr`, `arv_decode.v`), so
+`wfi_sleep_safe_r` is low and the enable stays high. The DTM must
 therefore be clocked from the *ungated* oscillator — see
 [`debug_interface.md`](debug_interface.md) §5.
+
+---
+
+## 14. RTL Coding Style
+
+The core files under `rtl/verilog/` are Verilog-2001 (IEEE 1364-2001); the integrator view
+is in [`integration_guide.md` §13](integration_guide.md#13-coding-style-and-tool-compatibility).
+
+### Constructs intentionally avoided
+
+| SystemVerilog construct        | aRVern equivalent          |
+|-------------------------------|------------------------------|
+| `always_ff @(posedge clk)`    | `arv_dff` / `arv_dff_sinit` instances (the only modules with a clocked `always`) |
+| `always_comb`                 | `always @(*)`                |
+| `logic` type                  | `reg` / `wire`               |
+| Interfaces and modports       | Explicit port lists          |
+| Packages and `import`         | `define` / inline parameters |
+| Enumerated types (`enum`)     | `parameter` constants        |
+
+### Verilog-2001 features in use
+
+Used throughout the design:
+
+- **ANSI-style port declarations** — direction and type combined in the port list
+- **`localparam`** — for module-local constants that must not be overridden at instantiation
+- **`generate` / `endgenerate`** — for parameter-driven structural replication and conditional logic
+- **`always @(*)`** — implicit sensitivity list for combinational blocks
+
+### Rationale
+
+- **Icarus Verilog**: `always_comb`, `logic`, and other SystemVerilog constructs require
+  `-g2012` (SystemVerilog mode). The simulation scripts do not pass this flag, so
+  SystemVerilog constructs would not parse.
+- **Legacy synthesis tools**: Some older FPGA and ASIC synthesis front-ends accept only
+  IEEE 1364-2001.
 
 ---
 

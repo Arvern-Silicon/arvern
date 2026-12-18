@@ -72,6 +72,10 @@ synthesis/synopsys/WORK
 synthesis/synopsys/*_d
 synthesis/synopsys/filenames*
 synthesis/synopsys/filenames.log
+synthesis/yosys/results
+synthesis/librelane/results
+synthesis/yosys/libraries/open_pdks
+synthesis/librelane/libraries/open_pdks
 synthesis/synopsys/rtl_params.tcl
 synthesis/synopsys/submit_syn.tcl
 synthesis/synopsys/clog*

@@ -37,8 +37,8 @@ module  arv_load_store (
     output wire             data_hwrite_o,
 
 // OPERANDS (FROM REGISTER AND DECODER)
-    input  wire      [31:0] ex_ldst_reg_addr_i,
-    input  wire       [4:0] ex_ldst_reg_addr_sel_i,
+    input  wire      [31:0] ex_ldst_base_i,            // decoded load/store base (zero otherwise)
+    input  wire      [31:0] ex_ldst_reg_addr_i,        // Zcmp push/pop base (sp; zero otherwise)
     input  wire      [31:0] ex_store_reg_wdata_i,
     input  wire       [4:0] ex_store_reg_wdata_sel_i,
     input  wire      [31:0] ex_ldst_op_immediate_i,
@@ -57,7 +57,6 @@ module  arv_load_store (
     input  wire       [4:0] ex_reg_dest_sel_mux_i,
     output wire             ex_ldst_ready_o,
     output wire             ex_ldst_ready_fetch_o,
-    output wire             ex_ldst_unresolved_o,
     output wire             wb_ldst_ready_o,
 
 // INTERFACE TO UOP SEQUENCER
@@ -138,7 +137,6 @@ wire                  [1:0] dph_size;
 wire                  [1:0] dph_alsb;
 wire                 [31:0] data_hwdata_nxt;
 wire                        hazard_store_rs2;
-wire                        hazard_ldst_rs1;
 wire                 [31:0] ex_ldst_addr;
 wire                 [31:0] ex_ldst_imm;
 wire                 [31:0] ex_store_wdata;
@@ -177,7 +175,7 @@ assign ex_load_type     =        ex_ldst_control[4];
 
 // AHB Interface: Address Phase state.
 // (Note: the PMP verdict gates the BUS REQUEST only, not the aph_wait stall path)
-assign aph_request      = (ex_is_store | ex_is_load) & !ex_excp_address_misaligned & !hazard_ldst_rs1 & !trig_ls_fire_i;
+assign aph_request      = (ex_is_store | ex_is_load) & !ex_excp_address_misaligned & !trig_ls_fire_i;
 assign aph_ongoing_raw  =  aph_request & !dph_error;                    // no new address phase in the 2nd cycle of an ERROR response
 assign aph_ongoing      =  aph_ongoing_raw & !ex_excp_pmp_fault;
 assign aph_wait         =  aph_request & (!data_hready_i | dph_error);  // the held-off access stalls instead of retiring
@@ -198,9 +196,13 @@ arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_dph_error (
                   .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(1'b1), .d_i(dph_error1st),    .q_o(dph_error));
 
 // Address and transfer control
-assign ex_ldst_addr     =  ex_ldst_reg_addr_i | ex_uop_jt_base_i; // OR-mux (not a 2:1 mux) possible because these are guaranteed to be mutually exclusive by the decoder/uop sequencer
+assign ex_ldst_addr     =  ex_ldst_base_i | ex_ldst_reg_addr_i | ex_uop_jt_base_i; // OR-mux (not a 2:1 mux) possible because these are guaranteed to be mutually exclusive by the decoder/uop sequencer
 assign ex_ldst_imm      =  ({32{~ex_uop_enable_i}} & ex_ldst_op_immediate_i) | ex_uop_ldst_immediate_i;
-assign data_haddr_o     =  ex_ldst_addr + ex_ldst_imm;
+// (the address add as a 16 + 16 carry-select: the upper half computed for both carries in parallel with the lower)
+wire                 [16:0] agu_lo   =  {1'b0, ex_ldst_addr[15:0]} + {1'b0, ex_ldst_imm[15:0]};
+wire                 [15:0] agu_hi0  =  ex_ldst_addr[31:16] + ex_ldst_imm[31:16];
+wire                 [15:0] agu_hi1  =  ex_ldst_addr[31:16] + ex_ldst_imm[31:16] + 16'h0001;
+assign data_haddr_o     =  {(agu_lo[16] ? agu_hi1 : agu_hi0), agu_lo[15:0]};
 assign data_htrans_o    =  2'b10 & {2{aph_ongoing}};   // NONSEQ
 assign data_hsize_o     =  ex_size;                    // 8/16/32-bit access
 assign data_hwrite_o    =  ex_is_store;                // Read/Write access
@@ -219,13 +221,11 @@ wire [31:0] data_hwdata_d   = (aph_valid & ex_is_store) ? data_hwdata_nxt :
 arv_dff #(.WIDTH(32), .ARST_EN(ARST_EN)) u_data_hwdata (
                    .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(data_hwdata_en), .d_i(data_hwdata_d), .q_o(data_hwdata_o));
 
-// Detect special case if there is a STORE or LOAD in EX phase and a LOAD in WB with the same registers
-//        + LOAD in WB and LOAD  in EX  -->  RS1 (addr) is consumed during EX phase.
-//        + LOAD in WB and STORE in EX  -->  RS1 (addr) and RS2 (data) are consumed during EX phase.
+// Store data is read from the register file in EX: a STORE in EX whose data register is being loaded
+// by the LOAD in WB takes the loaded data instead (the base is read with forwarding in ID).
 // Note: hazard_store_rs2 is suppressed when a WAW conflict was detected (waw_conflict), meaning a newer
 // EX-stage instruction already wrote to the same register. In that case, the register file already
 // has the correct (newer) value and the stale WB load result must NOT be forwarded.
-assign hazard_ldst_rs1          = (ex_is_store | ex_is_load) & (wb_reg_dest_sel_o != 5'h00) & (ex_ldst_reg_addr_sel_i   == wb_reg_dest_sel_o) ;
 assign hazard_store_rs2         =  ex_is_store               & (wb_reg_dest_sel_o != 5'h00) & (ex_store_reg_wdata_sel_i == wb_reg_dest_sel_o) & ~waw_conflict;
 
 
@@ -280,17 +280,15 @@ arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_dph_load_type (
 assign wb_load_busy_o       =  dph_is_load;
 
 // Detect wait states during address (EX) and data (WB) phases
-assign ex_ldst_ready_o      = !aph_wait & !hazard_ldst_rs1;
+assign ex_ldst_ready_o      = !aph_wait;
 
 // Fetch-facing ready: a load/store in EX waits on the bus even when a misalign or a
 // watchpoint suppresses it, so the address adder stays off decode's stall NORs. It
 // differs from ex_ldst_ready_o only in a suppression cycle that meets a wait state;
 // holding the ID slot there is harmless, since the suppressed access traps, enters
 // Debug Mode or aborts its UOP sequence.
-assign ex_ldst_ready_fetch_o = !((ex_is_store | ex_is_load) & (!data_hready_i | dph_error)) & !hazard_ldst_rs1;
+assign ex_ldst_ready_fetch_o = !((ex_is_store | ex_is_load) & (!data_hready_i | dph_error));
 
-// While the base register is still being produced, the misalign / PMP / watchpoint outputs below are masked
-assign ex_ldst_unresolved_o = hazard_ldst_rs1;
 assign wb_ldst_ready_o      = !dph_wait;
 assign wb_dph_ongoing_o     =  dph_ongoing;
 
@@ -301,8 +299,8 @@ assign ex_excp_address_misaligned         =  (ex_size==3'b011)                  
                                             ((ex_size==3'b010) & (data_haddr_o[1:0]!=2'b00)) |
                                             ((ex_size==3'b001) & (data_haddr_o[0]  !=1'b0 )) ;
 
-assign ex_excp_load_address_misaligned_o  = ex_excp_address_misaligned &  ex_is_load & !hazard_ldst_rs1;
-assign ex_excp_store_address_misaligned_o = ex_excp_address_misaligned & !ex_is_load & !hazard_ldst_rs1;
+assign ex_excp_load_address_misaligned_o  = ex_excp_address_misaligned &  ex_is_load;
+assign ex_excp_store_address_misaligned_o = ex_excp_address_misaligned & !ex_is_load;
 
 // PMP. The checker sees data_haddr_o, the same EX-stage sum the trap unit samples
 // into mtval, so the fault and the address it reports cannot disagree.
@@ -326,13 +324,12 @@ arv_pmp_check #(.PMP_NR(PMP_NR)) arv_pmp_check_ldst_inst (
 
 assign ex_excp_pmp_fault                  = pmp_fault & (ex_is_load | ex_is_store);
 
-// hazard_ldst_rs1 qualifies the outputs
-assign ex_excp_load_access_fault_o        = ex_excp_pmp_fault &  ex_is_load & !hazard_ldst_rs1;
-assign ex_excp_store_access_fault_o       = ex_excp_pmp_fault & !ex_is_load & !hazard_ldst_rs1;
+assign ex_excp_load_access_fault_o        = ex_excp_pmp_fault &  ex_is_load;
+assign ex_excp_store_access_fault_o       = ex_excp_pmp_fault & !ex_is_load;
 
 // Sdtrig load/store watchpoint qualifiers: a valid load/store access is present in EX.
-assign ex_is_load_o                       =  ex_is_load  & !hazard_ldst_rs1;
-assign ex_is_store_o                      =  ex_is_store & !hazard_ldst_rs1;
+assign ex_is_load_o                       =  ex_is_load ;
+assign ex_is_store_o                      =  ex_is_store;
 
 assign wb_bus_error_load_o                = wb_bus_error &  dph_is_load;
 assign wb_bus_error_store_o               = wb_bus_error & !dph_is_load;

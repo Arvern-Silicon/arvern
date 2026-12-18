@@ -1,4 +1,4 @@
-# arvern Debug Tools Manual
+# aRVern Debug Tools Manual
 
 Reference for the trace (`asphalt.log`) and waveform (`tb_arvern.vcd`) analysis
 scripts in `sim/rtl_sim/bin/debug/`. All commands assume you are in
@@ -20,7 +20,7 @@ clock-period auto-detection, and hierarchical signal-name resolution.
 4. Check VCD signals:      python3 ../bin/debug/vcd_find.py tb_arvern.vcd trap_taken --rise
 5. Correlate:              python3 ../bin/debug/asphalt_annotate.py asphalt.log tb_arvern.vcd irq_detect trap_pending trap_taken --cycles 400:600
 6. Drill into causes:      python3 ../bin/debug/vcd_cause.py tb_arvern.vcd trap_taken --cycle 412 --depth 2
-7. Open in GTKWave:        python3 ../bin/debug/vcd_gtkwave.py tb_arvern.vcd irq_software_i trap_pending trap_taken irq_suppress_post_mret --cycles 400:600 --out debug.gtkw && gtkwave debug.gtkw
+7. Open in GTKWave:        python3 ../bin/debug/vcd_gtkwave.py tb_arvern.vcd irq_m_software_i trap_pending trap_taken irq_suppress_post_mret --cycles 400:600 --out debug.gtkw && gtkwave debug.gtkw
 ```
 
 ---
@@ -96,7 +96,7 @@ python3 ../bin/debug/asphalt_diff.py pass.log fail.log --show 10     # show 10 l
 Fields: `pc` (default), `mnemonic`, `instr`, `trap`, `br`, or `all`.
 
 **When to use**: When you have a known-good run (e.g., seed=0 passes) and
-a failing seed.  Saves both `.log` files with `-seed`, then diff them to
+a failing seed.  Save both `.log` files with `-seed`, then diff them to
 pinpoint exactly where the two executions part ways.
 
 **Tip**: Save traces with:
@@ -115,7 +115,7 @@ anchor and computes per-instruction cycle deltas from there. Complements
 `asphalt_diff.py` (functional first-divergence) by attributing the *timing*
 difference to instructions, mnemonics, memory targets, and PCs — including
 a branch-target alignment-flip rollup that auto-detects whether the
-slowdown is an alignment artifact.
+slowdown is an alignment artefact.
 
 ```
 # Same symbol addresses in both binaries:
@@ -133,7 +133,7 @@ python3 ../bin/debug/asphalt_perf_diff.py ref.log cmp.log \
 **Output sections**:
 - Aggregate cycle delta (sum + percentage; positive = log_b slower than log_a)
 - Top-N mnemonics by extra cycles (with per-instr average)
-- Top-N memory targets by slave bucket (ROM / SRAM_X / SRAM_NX / periph / PLIC)
+- Top-N memory targets by subordinate bucket (ROM / SRAM_X / SRAM_NX / periph / PLIC)
 - R / W / `-` (load / store / ALU) breakdown
 - Top-N PCs with `PC_a`, `PC_b`, their mod-4 alignment, and a flip column
 - **Alignment-flip rollup**: aggregates across ALL nonzero-delta PCs into
@@ -142,8 +142,8 @@ python3 ../bin/debug/asphalt_perf_diff.py ref.log cmp.log \
 **When to use**: When two binaries with identical `.text` (or text shifted
 by a fixed offset, e.g. different `.rodata` location or different libc) run
 at different speeds and you want to know *where* the cycles went. The
-alignment-flip rollup is the killer feature — a net positive delta
-concentrated in the `4->2` bucket is a smoking gun for branch-target
+alignment-flip rollup is the most useful section: a net positive delta
+concentrated in the `4->2` bucket points to branch-target
 misalignment caused by a non-multiple-of-4 `.text` shift in the compared
 binary.
 
@@ -164,7 +164,7 @@ python3 ../bin/debug/asphalt_annotate.py asphalt.log tb_arvern.vcd \
     --cycles 400:600
 
 python3 ../bin/debug/asphalt_annotate.py asphalt.log tb_arvern.vcd \
-    irq_software_i mstatus_mie trap_pending trap_taken \
+    irq_m_software_i mstatus_mie trap_pending trap_taken \
     --traps-only                    # only lines with trap != "-"
 ```
 
@@ -173,7 +173,7 @@ are wrong (from `asphalt_summary`/`asphalt_context`) and want to see exactly
 which control signals were set at each instruction dispatch.  Ideal for
 IRQ-related bugs where the interaction between firmware and hardware matters.
 
-**Note on clock period**: Auto-detected from `hclk` signal.  Override with
+**Note on clock period**: Auto-detected from the `free_clk` signal.  Override with
 `--clk-period 10000` if detection fails.
 
 ---
@@ -183,11 +183,11 @@ IRQ-related bugs where the interaction between firmware and hardware matters.
 Display a table of signal values over a cycle range, one row per change.
 
 ```
-python3 ../bin/debug/vcd_trace.py tb_arvern.vcd irq_software trap_taken --cycles 550:700
+python3 ../bin/debug/vcd_trace.py tb_arvern.vcd irq_m_software_i trap_taken --cycles 550:700
 python3 ../bin/debug/vcd_trace.py tb_arvern.vcd mstatus_mie --transitions
 python3 ../bin/debug/vcd_trace.py tb_arvern.vcd --list           # list all signals
 python3 ../bin/debug/vcd_trace.py tb_arvern.vcd --grep trap      # search signal names
-python3 ../bin/debug/vcd_trace.py tb_arvern.vcd irq_software_i mstatus_mie irq_detect \
+python3 ../bin/debug/vcd_trace.py tb_arvern.vcd irq_m_software_i mstatus_mie irq_detect \
     trap_pending trap_taken irq_suppress_post_mret \
     --cycles 540:640 --clk-period 10000
 ```
@@ -203,7 +203,7 @@ Find all timestamps where a signal rises, falls, or equals a value.
 
 ```
 python3 ../bin/debug/vcd_find.py tb_arvern.vcd trap_taken --rise
-python3 ../bin/debug/vcd_find.py tb_arvern.vcd irq_software_i --rise --cycles 500:700
+python3 ../bin/debug/vcd_find.py tb_arvern.vcd irq_m_software_i --rise --cycles 500:700
 python3 ../bin/debug/vcd_find.py tb_arvern.vcd mstatus_mie --fall
 python3 ../bin/debug/vcd_find.py tb_arvern.vcd mhpmcounter3 --value 0x4
 ```
@@ -252,7 +252,7 @@ Generate a `.gtkw` save file pre-zoomed to a cycle range with specified signals.
 
 ```
 python3 ../bin/debug/vcd_gtkwave.py tb_arvern.vcd \
-    irq_software_i mstatus_mie irq_detect trap_pending trap_taken irq_suppress_post_mret \
+    irq_m_software_i mstatus_mie irq_detect trap_pending trap_taken irq_suppress_post_mret \
     --cycles 400:600 --out irq_debug.gtkw
 gtkwave irq_debug.gtkw
 
@@ -265,7 +265,7 @@ pre-loaded — no manual signal dragging.
 
 **signals.txt format** (one per line, `#` = comment):
 ```
-irq_software_i
+irq_m_software_i
 # trap signals
 trap_pending
 trap_taken
@@ -292,17 +292,17 @@ python3 ../bin/debug/vcd_cause.py tb_arvern.vcd trap_pending --cycle 412 --depth
 
 # 5. Full picture at suspicious cycle range
 python3 ../bin/debug/asphalt_annotate.py asphalt.log tb_arvern.vcd \
-    irq_software_i irq_detect irq_suppress_post_mret trap_pending trap_taken \
+    irq_m_software_i irq_detect irq_suppress_post_mret trap_pending trap_taken \
     --cycles 400:450
 ```
 
-**Root cause found in this session (seed 1781569746)**:  `trap_taken` is purely
-combinatorial (`trap_pending & trap_drained`).  At the cycle when
-`trap_pending` first goes high, `trap_drained` is momentarily 1, causing a
-delta-cycle glitch (0→1→0 within one timestep) invisible in the VCD.  The
-testbench `@(posedge trap_taken)` fires on this glitch and double-counts.
-**Fix**: sample `trap_taken` at `@(posedge free_clk)` in the ACTIVE region
-(not `@(posedge trap_taken)`), which only sees settled values.
+**A typical cause**: `trap_taken` is purely combinational
+(`trap_pending & trap_drained`). In the cycle where `trap_pending` first goes
+high, `trap_drained` can be 1 for a moment, which makes a delta-cycle glitch
+(0→1→0 within one timestep) that the VCD does not show. A bench that waits on
+`@(posedge trap_taken)` fires on that glitch and counts the trap twice.
+**Fix**: sample `trap_taken` at `@(posedge free_clk)` instead, which sees only
+settled values.
 
 ### Scenario: Two runs diverge (seed-dependent failure)
 
@@ -347,5 +347,5 @@ annotations, snapshot-vs-raw header skip).
 ## Clock Period
 
 The VCD timescale is `100ps`.  The default clock is 1 MHz → period = `10000`
-ticks.  All scripts auto-detect the clock period from the `hclk` signal; you
+ticks.  All scripts auto-detect the clock period from the `free_clk` signal; you
 only need `--clk-period 10000` if auto-detection fails.

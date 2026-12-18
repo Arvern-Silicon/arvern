@@ -10,7 +10,7 @@
 # Full license text is available in the LICENSE file at the repository root.
 #----------------------------------------------------------------------------
 # Description: IFAULT EXCEPTION (ERROR RESPONSE STRADDLES BRANCH DISPATCH, E-1b)
-#   REQUIRES the "err_word" testbench extension (see doc/verification_guide.md §6, "err_word hook"):
+#   REQUIRES the "err_word" testbench extension (see doc/verification_guide.md §7, "err_word hook"):
 #   the .v arms word X = 0x8000E004 with a DETERMINISTIC pre-error wait-state
 #   count (err_word_ws), so the 2-cycle AHB ERROR response can be placed
 #   exactly on every alignment around a taken branch's detect/confirm cycles

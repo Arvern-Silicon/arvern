@@ -66,7 +66,11 @@ module  arv_fetch (
     output wire             id_excp_inst_access_fault_o,
     output wire      [31:0] id_inst_fault_addr_o,
     output wire             if_excp_inst_address_misaligned_o,
-    output wire             init_pc_o
+    output wire             init_pc_o,
+
+// CACHE SIDEBAND (CACHE_IF_EN)
+    input  wire             cache_inst_inval_i,      // FENCE.I invalidate pulse: hold the refetch address phase for its cycle
+    output wire             cache_inst_discard_o     // the instruction data phase in progress will be dropped
 
 );
 
@@ -78,6 +82,7 @@ parameter                   C_EXT_EN            = 1'b1;  // Compressed instructi
 parameter                   SINGLE_CYCLE_BRANCH = 1'b1;  // Taken-branch latency:
                                                          //   0 = one-bubble taken branch  (highest Fmax, lower IPC)
                                                          //   1 = zero-bubble taken branch (lower Fmax, highest IPC)
+parameter                   CACHE_IF_EN         = 1'b0;  // Cache sideband: cache_inst_discard_o and the FENCE.I refetch hold
 //=================================================================================================================
 
 
@@ -95,6 +100,7 @@ wire                 [29:0] if_pc_nxt;
 wire                 [31:0] id_pc_reg;
 wire                        fetch_freeze;
 wire                        fetch_freeze_ahb;
+wire                        fencei_hold;
 wire                        id_ready;
 wire                        incr_pc;
 wire                        aph_ongoing;
@@ -203,7 +209,7 @@ arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_fetch_fault_freeze (
 // updates if_pc at the clock edge, so the AHB must not issue a fetch from the stale
 // if_pc (which could be an unmapped address at the end of ROM).
 assign fetch_freeze               = if_stop_cmd_i;
-assign fetch_freeze_ahb           = (fetch_freeze | buf_will_be_full | fetch_fault_freeze | dph_error | id_slow_branch_i);
+assign fetch_freeze_ahb           = (fetch_freeze | buf_will_be_full | fetch_fault_freeze | dph_error | id_slow_branch_i | fencei_hold);
 
 // PMP on the fetch address, checked DURING the transfer rather than before it.
 //
@@ -449,6 +455,25 @@ wire ignore_incoming_nxt = id_ready           ? 1'b0 :
 
 arv_dff #(.WIDTH(1), .ARST_EN(ARST_EN)) u_ignore_incoming (
                       .clk_i(hclk_i), .rst_n_i(hresetn_i), .en_i(ignore_incoming_en), .d_i(ignore_incoming_nxt), .q_o(ignore_incoming));
+
+// Cache sideband.
+//   cache_inst_discard_o: the word of the data phase in progress will not be used. The
+//   same terms that drop it in incoming_inst, all flop outputs. Once 1 in a data
+//   phase it stays 1 until that phase ends (the branch_pending cycle either ends
+//   the phase or sets ignore_incoming).
+//   fencei_hold: no address phase in the cycle of the FENCE.I invalidate pulse.
+generate
+if (CACHE_IF_EN) begin : g_cache_if
+    assign cache_inst_discard_o    = dph_ongoing & ( ignore_incoming                            |
+                                                    (branch_cancelled &  branch_target_fetched) |
+                                                    (branch_confirmed & ~branch_target_fetched) );
+    assign fencei_hold             = cache_inst_inval_i;
+end else begin : g_no_cache_if
+    assign cache_inst_discard_o    = 1'b0;
+    assign fencei_hold             = 1'b0;
+    wire   cache_inst_inval_unused = cache_inst_inval_i;
+end
+endgenerate
 
 // Control signals
 assign consume_inst  = eff_buf_only ? (id_instruction_request_i & id_instruction_valid_o) : id_instruction_request_i;

@@ -226,7 +226,7 @@ is generated: [`simulation_guide.md` §4.1](simulation_guide.md#41-the-run-comma
 the compressed `-march` according to the test's `mode` (§5); under `COMP` the
 assembler compresses eligible instructions itself. A test that must pin an
 encoding brackets it with `.option push` / `.option norvc` … `.option pop` and
-emits explicit `.word` / `.2byte` values where needed (see the `inst_zcb_*` tests).
+emits explicit `.word` / `.hword` values where needed (see `inst_zcb_sext_b.s`).
 The same bracket is mandatory around a jump table at the reset vector that relies
 on the default `marv_nmvec` / `mtvec` / `stvec` (`reset_vector + 4 / + 8 / + 12`):
 under `COMP` a bare `j` becomes a 2-byte `c.j` and the slots no longer line up
@@ -348,6 +348,7 @@ Add an entry to the `tests` array. Field reference:
 | `no_rwsrom` | bool | optional | `false` | Drop the `-rwsrom` variants — for tests that time instruction fetch |
 | `no_rsalu` | bool | optional | `false` | Drop the `-rsalu` variants — for tests that time ALU completion |
 | `no_fahb` | bool | optional | `false` | Drop the `-fahb` variants — for tests that depend on the default SRAM controller (e.g. the `err_word` hook, §7) |
+| `no_cache` | bool | optional | `false` | Do not run under the bench cache timing model (§6) — for tests that compare the timing of one transfer with another's |
 | `variants` | `"light"` | optional | full matrix | `"light"`: run only the base variant and one variant with every random delay (`-rwsrom -rwsram -rwsper -rsalu`) in a full matrix or `-all` — for long walks whose purpose is register or address coverage, not pipeline timing |
 | `is_benchmark` | bool | optional | `false` | Marks as a benchmark — visible to `./run_benchmark`; enables score extraction |
 | `score_metric` | string | optional | — | E.g. `"DMIPS/MHz"`, `"CoreMark/MHz"` — required for benchmarks |
@@ -375,7 +376,7 @@ Sample entries:
   "name": "inst_zicntr_basic",
   "mode": "BOTH",
   "enabled": true,
-  "description": "ZICNTR - cycle/instret/time + mcountinhibit",
+  "description": "ZICNTR     - Zicntr cycle/instret/time counters and mcountinhibit",
   "requires": "ZICNTR_EN==1"
 },
 {
@@ -414,6 +415,37 @@ variants, built in `bin/test_config.py`: the 16 combinations of
 `-rirq`, `-rirq` with all four wait/stall flags, `-fahb`, and `-fahb` with all
 four. `-rirq` is therefore in only 2 of the 36 variants, and `no_random_irq`
 costs almost nothing. Total regression cost is roughly `#tests × 36 × #iterations`.
+
+### Bench cache timing model
+
+`bench/verilog/cache_timing_model.v` puts a timing-only model of an I-cache and a
+D-side unit (direct-mapped, write-through with a write buffer) in front of the ROM,
+SRAM_X and SRAM_NX wait-state inserters. It keeps tags, no data — the data still
+comes from the bench memories — so it is transparent by construction: every test
+must pass with it, only the number of wait states per transfer changes (a hit
+gets 0, a miss the fill penalty, a store waits only while the buffer is full). It
+is enabled by defines, for a single test or a whole regression:
+
+```sh
+SIMULATION_USER_DEFINES="-D ARV_TB_ICACHE -D ARV_TB_DCACHE" ./run_all -fast -j 10
+```
+
+| Define | Default | Meaning |
+|---|---|---|
+| `ARV_TB_ICACHE`, `ARV_TB_DCACHE` | off | model the instruction-port (`HMASTER = 0`) and data-port side (`HMASTER[0] = 1`: hart data and SBA) |
+| `ARV_TB_CACHE_I_LINES`, `ARV_TB_CACHE_D_LINES` | 8 | lines per side (tiny, so short tests see misses and evictions) |
+| `ARV_TB_CACHE_LINE_B` | 32 | line size in bytes |
+| `ARV_TB_CACHE_I_P`, `ARV_TB_CACHE_D_P` | 9 | miss penalty in wait states |
+| `ARV_TB_CACHE_WB_DEPTH`, `ARV_TB_CACHE_WB_W` | 4, 3 | write-buffer entries, memory-port cycles per buffered write |
+| `ARV_TB_CACHE_P_RAND` | 0 | 1: each miss penalty uniform in 1..P |
+| `ARV_TB_CACHE_SHARED_PORT` | 0 | 1: I fills, D fills, the buffer drain and prefetches share one memory port (a miss waits for it) |
+| `ARV_TB_CACHE_I_PF` | 0 | 1: I-side next-line prefetch, one in flight (implies the shared port) |
+| `ARV_TB_CACHE_PF_ABORT` | 0 | 1: a demand miss cancels the prefetch in flight |
+| `ARV_TB_CACHE_NX_ONCHIP` | off | defined: the non-executable SRAM stands for uncached on-chip memory (no lookup, no wait states from the model) |
+
+The model's wait states add to any a test sets on the inserters itself. Under it no
+run is a base run: `no_variants` and `no_cache` tests are not run. Not available
+with `-fahb` (no ROM / SRAM_X inserters).
 
 ### When to use `no_variants: true`
 
@@ -493,11 +525,14 @@ Users: `trap_excp_ifault_isolated_word.{s,v}`, `trap_excp_ifault_err_straddle.{s
 
 Address-walk tests need code and data at addresses the memory map never uses.
 `ahb_bus_system_inst.sram_x_alias_en` (default 0) makes every address that selects
-no slave and lies at or above `0x0000_1000` decode to the executable SRAM, which
+no subordinate and lies at or above `0x0000_1000` decode to the executable SRAM, which
 uses only its low 16 address bits — so `0x0400_E000` reaches `0x8000_E000`. The
 low 4 KB stay unmapped (address 0 remains the bus-error tests' faulting address).
 Disarmed, the decoder is unchanged. The alias lives in the decoder, so it works in
-every interconnect variant. User: `inst_pc_addr_walk.{s,v}`.
+every interconnect variant. Users: `inst_pc_addr_walk`, `inst_zcmp_sp_walk`,
+`inst_zcmt_base_walk`, `inst_zcmt_target_walk`, `trap_marv_addr_walk`,
+`trap_pmp_addr_walk`, `debug_sba_alias_walk`, `debug_trigger_tdata2_walk`,
+`debug_critical_error_pc_walk`.
 
 ---
 
@@ -637,14 +672,17 @@ regex that extracts the printed score:
 ```json
 {
   "name": "dhrystone_4mcu",
-  "mode": "BOTH",
-  "enabled": true,
+  "mode": "STD",
+  "enabled": false,
   "is_benchmark": true,
   "score_metric": "DMIPS/MHz",
-  "score_pattern": "DMIPS/MHz\\s*:\\s*([0-9.]+)",
-  "description": "Dhrystone 2.1 — 4 mcu variant"
+  "score_pattern": "DMIPS/MHz\\s*:\\s*([\\d.]+)",
+  "description": "Dhrystone for MCU benchmark"
 }
 ```
+
+Benchmarks are registered with `"enabled": false`: `./run_all` skips them,
+`./run_benchmark` runs them.
 
 ---
 
@@ -679,9 +717,10 @@ no coverage-driven random stimulus. The approach:
 1. **Per instruction**, at least one directed test exercises the encoding's
    typical behaviour; the RISC-V arch-test suite adds encoding density
    ([`simulation_guide.md` §4.6](simulation_guide.md#46-arch-test-conformance-flow)).
-2. **Per parameter**, the regression sweep (`./run_all -rtl_sweep`) exercises
+2. **Per parameter**, the regression sweep (`./run_all -fast -rtl_sweep`) exercises
    every legal value of every parameter at least once (one factor at a time),
-   the LO/HI corners, the mul/div cross-products and the four reference personas;
+   the LO/HI corners, the cross-product configurations and the eight personas (four
+   reference personas and their `-dbg` twins);
    `requires` keeps each configuration's test list valid.
 3. **Per accepted deviation**, a deviation-lock test pins the behaviour
    (§10).
@@ -694,13 +733,14 @@ no coverage-driven random stimulus. The approach:
 Two debug-suite notes that follow from this approach:
 
 - `sbcs.sbbusyerror` (set by an `sbaddress0` write, an `sbdata0` write or an
-  `sbdata0` read while `sbbusy=1`) is implemented but **defensive-only** in the
-  suite: with no-wait-state memory the DMI poll interval outlasts a single AHB
-  access, so `sbbusy` reads back 0 by the next transaction and the condition
-  cannot be provoked deterministically. The `sberror`-suppression corollary is
-  covered (`debug_dmi_sba`).
-- `debug_dmi_wfi_read` is the negative control for the always-on APB-master rule
-  (integration guide §10.3): a master clocked by the gated `hclk` deadlocks at
+  `sbdata0` read while `sbbusy=1`) cannot be provoked with no-wait-state memory:
+  the DMI poll interval outlasts a single AHB access. `debug_sba_errors` therefore
+  gives the non-executable SRAM 60 wait states so that an SBA access stays busy
+  across several DMI transactions, and checks all three setters, the dropped
+  accesses and the W1C clear. The `sberror`-suppression corollary is covered by
+  `debug_dmi_sba`.
+- `debug_dmi_wfi_read` is the negative control for the always-on APB-manager rule
+  (integration guide §10.3): an APB manager clocked by the gated `hclk` deadlocks at
   the first transfer while the hart sleeps.
 
 The regression summary (`sim/rtl_sim/run/log/summary.<N>.log`) is the canonical
